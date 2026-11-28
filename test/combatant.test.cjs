@@ -75,7 +75,7 @@ test("hit hands the active collider to the articulated ragdoll and preserves mom
   assert.ok(actor.rig.hull.getLinearVelocity().y > 0);
 });
 
-test("ragdoll timeout relocates a stuck character and restores one active body", () => {
+test("ragdoll timeout restores one active body", () => {
   const { world, actor } = makeActor(22);
   actor.enterRagdoll(Planck.Vec2(7, 9));
   for (let i = 0; i < 301 && actor.mode === "ragdoll"; i++) {
@@ -83,7 +83,6 @@ test("ragdoll timeout relocates a stuck character and restores one active body",
     world.step(1 / 50, 180, 60);
   }
   assert.equal(actor.mode, "active");
-  assert.equal(actor.recoveryReason, "timeout-relocation");
   assert.equal(countDynamicBodies(world), 1);
   assert.equal(countJoints(world), 0);
   actor.update(1 / 50, 0);

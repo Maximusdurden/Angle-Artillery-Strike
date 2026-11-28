@@ -61,7 +61,6 @@
     let grounded = false;
     let jumpLock = false;
     let gaitPhase = 0;
-    let lastGroundY = surface;
     let lockedX = x;
     let facing = team === 0 ? 1 : -1;
 
@@ -111,7 +110,6 @@
       body.setLinearVelocity(Vec2(direction === 0 ? 0 : velocity.x, 0));
       if (direction !== 0) lockedX = sampleX;
       grounded = true;
-      lastGroundY = target.y;
       return true;
     }
 
@@ -174,7 +172,7 @@
 
     return {
       body, grounded: () => grounded, setMove, jump, update, snapToGround,
-      pose, applyImpulse, destroy, get lastGroundY() { return lastGroundY; },
+      pose, applyImpulse, destroy,
       get facing() { return facing; }, get mode() { return "active"; }
     };
   }

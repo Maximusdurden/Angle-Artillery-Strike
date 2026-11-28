@@ -8,6 +8,9 @@
   function create(Planck, world, CharacterRig, options = {}) {
     const Vec2 = Planck.Vec2;
     const heightAt = options.heightAt || (() => 0);
+    // Default to "no ground" so a caller that forgets to supply the probe is
+    // conservative rather than silently treating holes as solid floor.
+    const hasGround = options.hasGround || (() => false);
     const terrainAngleAt = options.terrainAngleAt || (() => 0);
     const settingsForX = options.settingsForX || (() => ({}));
     const isOccupied = options.isOccupied || (() => false);
@@ -20,7 +23,7 @@
       team, number, collisionGroup,
       active: null, rig: null, body: null,
       mode: "active", grounded: false, stableTime: 0,
-      ragdollElapsed: 0, recoveryReason: null
+      ragdollElapsed: 0
     };
 
     function tagRagdoll(rig) {
@@ -34,11 +37,14 @@
         }
       }
       rig.settings = settingsForX(rig.hull.getPosition().x);
+      rig.hasGround = hasGround;
     }
 
     function createActive(x) {
+      // Never place a body in a column carved through to the world floor.
+      const spawnX = hasGround(x) ? x : findStandableX(x);
       state.active = options.ActiveCharacter.create(Planck, world, {
-        x, heightAt, collisionGroup, team, number
+        x: spawnX, heightAt, collisionGroup, team, number
       });
       state.body = state.active.body;
       state.active.snapToGround(0);
@@ -65,6 +71,8 @@
       for (const offset of offsets) {
         const x = center + offset;
         if (x < 0.35 || x > (options.worldWidth || 24) - 0.35) continue;
+        // A column carved through to the world floor has nowhere to stand.
+        if (!hasGround(x)) continue;
         if (Math.abs(terrainAngleAt(x)) > 50 * Math.PI / 180) continue;
         if (isOccupied(x, state)) continue;
         return x;
@@ -81,7 +89,6 @@
       for (const body of rig.bodies) world.destroyBody(body);
       createActive(x);
       state.ragdollElapsed = 0;
-      state.recoveryReason = forceRelocate ? "timeout-relocation" : "natural";
       return true;
     }
 
@@ -118,7 +125,6 @@
       state.ragdollElapsed = 0;
       state.stableTime = 0;
       state.grounded = false;
-      state.recoveryReason = null;
       rig.hit(impulse, rig.hull, hitPoint);
       return true;
     }

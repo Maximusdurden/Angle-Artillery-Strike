@@ -28,14 +28,15 @@
   const WORLD_WIDTH = 24;
   const WORLD_HEIGHT = 13.5;
   const TERRAIN_SAMPLES = 121;
+  // Bottom of the terrain mask and the only lethal vertical boundary. A
+  // combatant standing on the floor of a deep crater is still on the map.
+  const WORLD_FLOOR = -3;
   const FIXED_STEP = 1 / 50;
   const GRAVITY = 10;
   const POWER_100_SPEED = Math.sqrt(WORLD_WIDTH * GRAVITY);
   const COLORS = ["#287bd1", "#d64d4d"];
   let world;
-  let terrainBody;
   let terrainSystem;
-  let terrainHeights = [];
   let characters = [];
   let damagePopups = [];
   let activeIndex = 0;
@@ -81,16 +82,22 @@
     return Math.floor(Math.random() * 0x7fffffff) || 1;
   }
 
+  // Live terrain surface, read from the physics mask. A column carved through
+  // to the floor reports WORLD_FLOOR so callers that only need "aim at the
+  // bottom" stay well defined; callers that must reject a hole use hasGround().
   function heightAt(x) {
-    const position = Math.max(0, Math.min(TERRAIN_SAMPLES - 1, x / WORLD_WIDTH * (TERRAIN_SAMPLES - 1)));
-    const left = Math.floor(position);
-    const right = Math.min(TERRAIN_SAMPLES - 1, left + 1);
-    const blend = position - left;
-    return terrainHeights[left] * (1 - blend) + terrainHeights[right] * blend;
+    const surface = terrainSystem ? terrainSystem.surfaceAt(x) : null;
+    return surface === null ? WORLD_FLOOR : surface;
   }
 
+  function hasGround(x) {
+    return Boolean(terrainSystem) && terrainSystem.surfaceAt(x) !== null;
+  }
+
+  // Slope comes from the terrain itself. A hole has no slope, so it reports
+  // flat rather than inventing a cliff down to the world floor.
   function terrainAngleAt(x) {
-    return Math.atan2(heightAt(x + 0.01) - heightAt(x - 0.01), 0.02);
+    return terrainSystem ? terrainSystem.terrainAngleAt(x) : 0;
   }
 
   function rigSettingsForX(x) {
@@ -126,18 +133,18 @@
   }
 
   function generateTerrain(random) {
-    terrainHeights = [];
+    const profile = [];
     let noise = 0;
     for (let i = 0; i < TERRAIN_SAMPLES; i++) {
       noise = noise * 0.72 + (random() - 0.5) * 0.62;
       const x = i / (TERRAIN_SAMPLES - 1);
       const broad = Math.sin(x * Math.PI * 2.1 + 0.4) * 0.78;
       const ridge = Math.sin(x * Math.PI * 4.7 + 1.7) * 0.28;
-      terrainHeights.push(Math.max(2.2, Math.min(5.2, 3.55 + broad + ridge + noise)));
+      profile.push(Math.max(2.2, Math.min(5.2, 3.55 + broad + ridge + noise)));
     }
 
     // Smooth the generated height profile without flattening its larger hills and valleys.
-    const source = terrainHeights.slice();
+    const source = profile.slice();
     const weights = [1, 4, 6, 4, 1];
     for (let i = 0; i < TERRAIN_SAMPLES; i++) {
       let total = 0;
@@ -148,13 +155,13 @@
         total += source[sampleIndex] * weight;
         weightTotal += weight;
       }
-      terrainHeights[i] = Math.max(2.2, Math.min(5.2, total / weightTotal));
+      profile[i] = Math.max(2.2, Math.min(5.2, total / weightTotal));
     }
+    return profile;
   }
 
   function rebuildTerrain() {
     terrainSystem.rebuildPhysics();
-    terrainBody = terrainSystem.body;
   }
 
   function shuffle(values, random) {
@@ -191,7 +198,7 @@
   function makeCharacter(team, number, x) {
     const collisionGroup = -((team * 4) + number);
     const actor = Combatant.create(P, world, CharacterRig, {
-      ActiveCharacter, x, heightAt, terrainAngleAt,
+      ActiveCharacter, x, heightAt, hasGround, terrainAngleAt,
       settingsForX: rigSettingsForX,
       collisionGroup, team, number, worldWidth: WORLD_WIDTH,
       isOccupied: (candidateX, self) => characters.some(other =>
@@ -254,8 +261,8 @@
       if (a?.kind === "projectile" || b?.kind === "projectile") pendingImpact = true;
     });
     const random = mulberry32(seed);
-    generateTerrain(random);
-    terrainSystem = new window.TerrainSystem(P, world, WORLD_WIDTH, WORLD_HEIGHT + 3, 0.05, -3, terrainHeights);
+    const profile = generateTerrain(random);
+    terrainSystem = new window.TerrainSystem(P, world, WORLD_WIDTH, WORLD_HEIGHT + 3, 0.05, WORLD_FLOOR, profile);
     rebuildTerrain();
 
     const bluePositions = randomTeamPositions(random, 0.9, 11.1, 4);
@@ -375,6 +382,7 @@
     const startX = Math.max(0.05, Math.min(WORLD_WIDTH - 0.05, p.x + dx * 0.62));
     // A prone torso may be partly inside the ground. Lift the muzzle clear
     // before launching so the first collision is not the shooter's own crater.
+    // heightAt() reports the live mask, so a crater fired from is respected.
     const startY = Math.max(p.y + dy * 0.62 + 0.05, heightAt(startX) + 0.18);
     const start = V(startX, startY);
     const body = world.createBody({
@@ -401,30 +409,6 @@
     pendingImpact = false;
     statusEl.textContent = "Projectile in flight — wait for impact, then end turn";
     fireButton.disabled = true;
-  }
-
-  function applyBlastToRig(rig, origin, strength, radius, skipBody = null, directBody = null, directPoint = null) {
-    for (const piece of rig.pieces) {
-      const body = piece.body;
-      if (body === skipBody) continue;
-      const center = body.getWorldCenter();
-      const dx = center.x - origin.x;
-      const dy = center.y - origin.y;
-      const distance = Math.max(0.1, Math.hypot(dx, dy));
-      const falloff = Math.max(0, 1 - distance / radius);
-      if (falloff <= 0) continue;
-      const deltaV = strength * falloff;
-      const mass = body.getMass();
-      const impulse = V(
-        (dx / distance * deltaV) * mass,
-        (dy / distance * deltaV + 0.5 * falloff) * mass
-      );
-      body.applyLinearImpulse(
-        impulse,
-        body === directBody && directPoint ? directPoint : center,
-        true
-      );
-    }
   }
 
   function applyBlastToRig(rig, origin, strength, radius, skipBody = null, directBody = null, directPoint = null) {
@@ -492,10 +476,6 @@
       const knockback = 4.5 * Math.max(0, 1 - distance / 3.3);
       const impactStrength = 11 * Math.max(0, 1 - distance / blastRadius);
       if (isDirectTarget || impactStrength > 3.5) {
-        const hitPartName = isDirectTarget
-          ? directHit.location === "head" ? "head" :
-            directHit.location === "legs" ? "left-upper-leg" : "torso"
-          : "torso";
         const length = Math.max(0.1, distance);
         const deltaV = isDirectTarget ? 12 : 11;
         const dv = V(
@@ -571,10 +551,13 @@
       return;
     }
 
-    if (current.x < 0 || current.x > WORLD_WIDTH || current.y < -0.5) {
+    // Out of bounds. The vertical limit is the world floor, not a hard-coded
+    // ceiling: a shot fired from the floor of a deep crater legitimately
+    // starts below y = 0 and must not detonate in the shooter's own pit.
+    if (current.x < 0 || current.x > WORLD_WIDTH || current.y < WORLD_FLOOR) {
       impactPoint = V(
         Math.max(0, Math.min(WORLD_WIDTH, current.x)),
-        Math.max(-0.5, current.y)
+        Math.max(WORLD_FLOOR, current.y)
       );
       pendingImpact = true;
       return;
@@ -587,7 +570,7 @@
     for (const character of characters) {
       if (character.eliminated) continue;
       const p = character.body.getPosition();
-      if (p.x < 0 || p.x > WORLD_WIDTH || p.y < 0) {
+      if (p.x < 0 || p.x > WORLD_WIDTH || p.y < WORLD_FLOOR) {
         character.eliminated = true;
         character.destroy();
         statusEl.textContent = (character.team === 0 ? "Blue" : "Red") + " character crossed a lethal boundary";
@@ -838,23 +821,29 @@
     }
   }
 
+  // One fixed simulation tick. Extracted from frame() so tests can advance the
+  // real game clock without an animation loop.
+  function fixedStep() {
+    moveActive();
+    updateCharacterRigs();
+    world.step(FIXED_STEP, 180, 60);
+    detectProjectileImpact();
+    if (pendingImpact) {
+      pendingImpact = false;
+      explode();
+    }
+    checkBoundaries();
+    updateRigStability();
+    updateTurnTransition();
+  }
+
   function frame(timestamp) {
     if (!lastFrame) lastFrame = timestamp;
     const elapsed = Math.min((timestamp - lastFrame) / 1000, 0.05);
     lastFrame = timestamp;
     accumulator += elapsed;
     while (accumulator >= FIXED_STEP) {
-      moveActive();
-      updateCharacterRigs();
-      world.step(FIXED_STEP, 180, 60);
-      detectProjectileImpact();
-      if (pendingImpact) {
-        pendingImpact = false;
-        explode();
-      }
-      checkBoundaries();
-      updateRigStability();
-      updateTurnTransition();
+      fixedStep();
       accumulator -= FIXED_STEP;
     }
     render();
@@ -1091,6 +1080,29 @@
     if (event.target.closest?.(".touch-control")) event.preventDefault();
   });
   window.addEventListener("resize", resize);
+
+  // Test hook: exposes live simulation state so node tests can drive the real
+  // browser entry point instead of re-implementing its rules.
+  window.__game = {
+    get terrainSystem() { return terrainSystem; },
+    get characters() { return characters; },
+    get projectile() { return projectile; },
+    get activeIndex() { return activeIndex; },
+    get worldFloor() { return WORLD_FLOOR; },
+    get activeCharacter() { return activeCharacter(); },
+    heightAt, hasGround, terrainAngleAt, fire, explode, checkBoundaries, createWorld, rebuildTerrain,
+    tick(count = 1) { for (let i = 0; i < count; i++) fixedStep(); },
+    // fire() reads the aim from the DOM controls, so tests must set them the
+    // same way a player does rather than writing character.aimAngle.
+    setAim(angleDegrees, power) {
+      angleInput.value = String(angleDegrees);
+      powerInput.value = String(power);
+      setAimLabels();
+      saveActiveAim();
+    },
+    setSeed(value) { seed = value; },
+    carve(x, y, radius) { return terrainSystem.carveCircle(x, y, radius); }
+  };
 
   resize();
   setAimLabels();

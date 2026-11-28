@@ -29,6 +29,30 @@ const LOWER_HALF_WIDTH = 0.06;
 const FOOT_HALF_LENGTH = 0.09;
 const FOOT_HALF_HEIGHT = 0.03;
 
+// Takeoff impulse applied to every rig body during a jump extension, and
+// the floor on swing-foot stride. Both were previously read from optional
+// walker properties that nothing ever set.
+const JUMP_LAUNCH_DELTA_V = 2.4;
+const MINIMUM_WALKING_STRIDE = 0.22;
+
+// A column carved through to the world floor reports a sentinel height, so
+// the rig must ask whether ground exists before using a sample. Holes are
+// skipped rather than treated as the lowest ground: an empty column under
+// one foot must not drag the whole pelvis reference down to the floor.
+function groundPresent(walker, x) {
+  return walker.hasGround ? walker.hasGround(x) : true;
+}
+
+function lowestGround(walker, heightAt, xs) {
+  let lowest = null;
+  for (const x of xs) {
+    if (!groundPresent(walker, x)) continue;
+    const y = heightAt(x);
+    if (lowest === null || y < lowest) lowest = y;
+  }
+  return lowest;
+}
+
     function createStanceRig(world, startX, heightAt, terrainAngleAt, stanceHalfWidth = 0.12, pelvisRatio = 0.95, terrainTiltBlend = 0, stanceCenterBlend = 0, ankleLimit = 0.6, bendMode = "side", highSideBend = 0.4, lowSideBend = 1, collisionGroup = -1) {
   // Start the torso aligned with the local terrain frame; the feet independently
   // align to the surface normal through their ankle joints.
@@ -542,11 +566,14 @@ function updateRigRecovery(walker, deltaTime = FIXED_DT, heightAt = () => 0) {
       const stanceX = walker.stanceTargets?.length
         ? walker.stanceTargets
         : walker.legs.map(leg => leg.foot.getPosition().x);
-      const targetY = Math.min(...stanceX.map(heightAt)) +
-        FOOT_HALF_HEIGHT * 2 + walker.pelvisRatio * (UPPER_LENGTH + LOWER_LENGTH) - HIP_Y;
-      const heightError = targetY - walker.hull.getPosition().y;
-      const force = recoveryAssistForce(mass, heightError, GRAVITY, true);
-      if (force > 0.05) walker.hull.applyForceToCenter(Vec2(0, force), true);
+      const lowest = lowestGround(walker, heightAt, stanceX);
+      if (lowest !== null) {
+        const targetY = lowest +
+          FOOT_HALF_HEIGHT * 2 + walker.pelvisRatio * (UPPER_LENGTH + LOWER_LENGTH) - HIP_Y;
+        const heightError = targetY - walker.hull.getPosition().y;
+        const force = recoveryAssistForce(mass, heightError, GRAVITY, true);
+        if (force > 0.05) walker.hull.applyForceToCenter(Vec2(0, force), true);
+      }
     }
   }
   return {
@@ -642,10 +669,9 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
       // resulting ground-reaction impulse coherently to every rig body so
       // the articulated character launches as one assembly rather than
       // stretching the torso away from its limbs.
-      const launchDeltaV = walker.jumpLaunchDeltaV ?? 2.4;
       for (const body of walker.bodies) {
         body.applyLinearImpulse(
-          Vec2(0, body.getMass() * launchDeltaV),
+          Vec2(0, body.getMass() * JUMP_LAUNCH_DELTA_V),
           body.getWorldCenter(),
           true
         );
@@ -721,7 +747,7 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
         const velocity = hull.getLinearVelocity();
         const tangentSpeed = Math.abs(velocity.x * Math.cos(tangent) + velocity.y * Math.sin(tangent));
         const speedRatio = Math.max(0, Math.min(1, tangentSpeed / (walker.walkSpeed || 3.4)));
-        const stride = Math.max(stepReach, walker.minimumWalkingStride ?? 0.22) * speedRatio;
+        const stride = Math.max(stepReach, MINIMUM_WALKING_STRIDE) * speedRatio;
         walker.swingIndex = swingIndex;
         walker.swingTime = 0;
         walker.swingAirborne = false;
@@ -767,18 +793,26 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
     }
     const swing = walker.swingIndex === i;
     const progress = swing ? Math.min(1, (walker.swingTime || 0) / swingDuration) : 0;
-    const lift = swing ? Math.sin(progress * Math.PI) * swingHeight : 0;
-    return { x, y: heightAt(x) + FOOT_HALF_HEIGHT * 2 + lift };
+    const lift = swing ? Math.sin(progress * Math.PI) * swingHeight : 0;    // A column carved through has no surface. Hold the last known height for
+    // this foot rather than inventing a target at the world floor.
+    if (!groundPresent(walker, x)) {
+      walker.lastFootY = walker.lastFootY || [];
+      return { x, y: (walker.lastFootY[i] ?? hull.getPosition().y) + lift };
+    }
+    const y = heightAt(x) + FOOT_HALF_HEIGHT * 2;
+    walker.lastFootY = walker.lastFootY || [];
+    walker.lastFootY[i] = y;
+    return { x, y: y + lift };
   });
   const terrainReferenceAngle = terrainAngleAt(hull.getPosition().x) * (walker.terrainTiltBlend ?? 0);
   const walking = walkDirection !== 0 && walker.jumpPhase === "idle";
   const pelvisRatio = walking
     ? (walker.walkingPelvisRatio ?? 0.82)
     : (walker.pelvisRatio ?? 0.95);
-  const pelvisTargetY = Math.min(
-    heightAt(walker.stanceTargets[0]) + FOOT_HALF_HEIGHT * 2,
-    heightAt(walker.stanceTargets[1]) + FOOT_HALF_HEIGHT * 2
-  ) + pelvisRatio * (UPPER_LENGTH + LOWER_LENGTH);
+  const pelvisGround = lowestGround(walker, heightAt, walker.stanceTargets);
+  const pelvisTargetY = (pelvisGround === null
+    ? hull.getPosition().y
+    : pelvisGround + FOOT_HALF_HEIGHT * 2) + pelvisRatio * (UPPER_LENGTH + LOWER_LENGTH);
   const hipTargets = [];
   const kneeTargets = [];
   const ankleTargets = [];
@@ -787,7 +821,6 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
     const target = footTargets[i];
     const swing = walker.swingIndex === i;
     const legStiffness = stiffness * (swing ? 1 : stanceTorqueScale);
-    const surfaceY = heightAt(target.x);
     const terrainAngle = terrainAngleAt(target.x);
     // Keep the swing lift calculated above. The IK target is the ankle joint
     // anchor (the top of the foot), so its planted height is surface + 2h.

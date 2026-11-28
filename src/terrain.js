@@ -3,8 +3,16 @@
 
   const key = (x, y) => x + "," + y;
 
+  // Half-width, in cells, of the least-squares window used to estimate slope.
+  // Wide enough that the 0.05 quantization averages out, narrow enough to
+  // follow a real hillside. Widening it to 40 cells smooths step cliffs away
+  // and is caught by the cliff case in test/terrain-truth.test.cjs.
+  // Cost: ~22 us/call, i.e. ~27 ms of CPU per second at the 24 calls/tick the
+  // rig issues at 50 Hz. That is ~2.7% of one core; do not call it in a loop.
+  const SLOPE_WINDOW_COLUMNS = 10;
+
   class TerrainSystem {
-    constructor(Planck, world, width, height, cellSize, originY, surfaceHeights) {
+    constructor(Planck, world, width, height, cellSize, originY, initialProfile) {
       this.Planck = Planck;
       this.world = world;
       this.width = width;
@@ -13,20 +21,66 @@
       this.originY = originY;
       this.columns = Math.ceil(width / cellSize);
       this.rows = Math.ceil(height / cellSize);
-      this.surfaceHeights = surfaceHeights.slice();
+      // Only consulted once, to stamp the initial mask. After that the mask is
+      // the single source of truth and this profile is never read again.
+      this.initialProfile = initialProfile.slice();
       this.mask = new Uint8Array(this.columns * this.rows);
+      // Row index of the highest solid cell in each column, or -1 when the
+      // column has been carved through to the world floor. Kept in sync with
+      // the mask on every carve so surfaceAt() stays O(1).
+      this.columnTop = new Int16Array(this.columns).fill(-1);
       this.body = null;
       this.loops = [];
       this.createInitialTerrain();
     }
 
-    surfaceAt(x) {
-      const position = Math.max(0, Math.min(this.surfaceHeights.length - 1,
-        x / this.width * (this.surfaceHeights.length - 1)));
+    profileAt(x) {
+      const position = Math.max(0, Math.min(this.initialProfile.length - 1,
+        x / this.width * (this.initialProfile.length - 1)));
       const left = Math.floor(position);
-      const right = Math.min(this.surfaceHeights.length - 1, left + 1);
+      const right = Math.min(this.initialProfile.length - 1, left + 1);
       const blend = position - left;
-      return this.surfaceHeights[left] * (1 - blend) + this.surfaceHeights[right] * blend;
+      return this.initialProfile[left] * (1 - blend) + this.initialProfile[right] * blend;
+    }
+
+    scanColumnTop(column) {
+      for (let y = this.rows - 1; y >= 0; y--) {
+        if (this.mask[y * this.columns + column] === 1) return y;
+      }
+      return -1;
+    }
+
+    // World Y of the top face of the highest solid cell in this column, or
+    // null when the column is a hole through the map. This is the live terrain
+    // surface; there is no separate cached height profile to fall out of date.
+    surfaceAt(x) {
+      if (!Number.isFinite(x)) return null;
+      const column = Math.min(this.columns - 1, Math.max(0, Math.floor(x / this.cellSize)));
+      const top = this.columnTop[column];
+      return top < 0 ? null : this.originY + (top + 1) * this.cellSize;
+    }
+
+    // Downhill-to-uphill angle in radians, by least squares over a window of
+    // SLOPE_WINDOW_COLUMNS cells each side. The surface is quantized to the
+    // cell grid, so a two-point difference across less than one cell reports
+    // either 0 or a full-cell cliff; fitting a line over a wide window recovers
+    // the underlying hillside. A window with no solid column has no slope.
+    terrainAngleAt(x) {
+      if (!Number.isFinite(x)) return 0;
+      const half = this.cellSize * SLOPE_WINDOW_COLUMNS;
+      const step = this.cellSize;
+      let count = 0, sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
+      for (let offset = -half; offset <= half + 1e-9; offset += step) {
+        const sampleY = this.surfaceAt(x + offset);
+        if (sampleY === null) continue;
+        count++;
+        sumX += offset; sumY += sampleY;
+        sumXY += offset * sampleY; sumXX += offset * offset;
+      }
+      if (count < 3) return 0;
+      const denominator = count * sumXX - sumX * sumX;
+      if (Math.abs(denominator) < 1e-12) return 0;
+      return Math.atan((count * sumXY - sumX * sumY) / denominator);
     }
 
     index(x, y) {
@@ -39,12 +93,13 @@
     }
 
     createInitialTerrain() {
-      for (let y = 0; y < this.rows; y++) {
-        const worldY = this.originY + (y + 0.5) * this.cellSize;
-        for (let x = 0; x < this.columns; x++) {
-          const worldX = (x + 0.5) * this.cellSize;
-          if (worldY <= this.surfaceAt(worldX)) this.mask[this.index(x, y)] = 1;
+      for (let x = 0; x < this.columns; x++) {
+        const surface = this.profileAt((x + 0.5) * this.cellSize);
+        for (let y = 0; y < this.rows; y++) {
+          const worldY = this.originY + (y + 0.5) * this.cellSize;
+          if (worldY <= surface) this.mask[this.index(x, y)] = 1;
         }
+        this.columnTop[x] = this.scanColumnTop(x);
       }
     }
 
@@ -203,6 +258,9 @@
             removed++;
           }
         }
+      }
+      if (removed > 0) {
+        for (let x = minX; x <= maxX; x++) this.columnTop[x] = this.scanColumnTop(x);
       }
       return removed;
     }
