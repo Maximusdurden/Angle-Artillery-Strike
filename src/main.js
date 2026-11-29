@@ -215,7 +215,8 @@
 
   function updateCharacterRigs() {
     for (const character of characters) {
-      if (character.eliminated) continue;
+      // Eliminated combatants are still ticked so their corpse can be frozen
+      // once it settles; update() itself skips everything but that.
       const direction = character === activeCharacter()
         ? ((held.right ? 1 : 0) - (held.left ? 1 : 0) ||
           (tapMoveRemaining > 0 ? tapMoveDirection : 0))

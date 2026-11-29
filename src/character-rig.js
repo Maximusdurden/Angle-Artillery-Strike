@@ -116,14 +116,24 @@ function lowestGround(walker, heightAt, xs) {
   const rightUpperArm = makeUpperBodyPart("right-upper-arm", [0.17, 0.03], 0.065, 0.19, 0.8);
   const rightLowerArm = makeUpperBodyPart("right-lower-arm", [0.17, -0.33], 0.055, 0.17, 0.8, false, true);
 
+  // planck's revolute limit is a soft constraint: a motor driving hard into a
+  // stop overshoots it by a couple of degrees before the solver pulls it back.
+  // The upper-body joints get a margin so a limb cannot visibly poke through the
+  // torso. The legs deliberately do NOT: the ankle needs its full range to keep
+  // the foot flat while walking, and tightening it measurably destabilises the
+  // gait (torso tilt at 1.8 s went from 20 degrees to 49).
+  const LIMIT_MARGIN = 0.04;
+  const limit = (lower, upper) => [lower + LIMIT_MARGIN, upper - LIMIT_MARGIN];
+
   const makeUpperJoint = (bodyA, bodyB, anchorA, anchorB, lowerAngle, upperAngle, maxTorque) => {
+    const [lower, upper] = limit(lowerAngle, upperAngle);
     const joint = world.createJoint(planck.RevoluteJoint({
       localAnchorA: Vec2(anchorA[0], anchorA[1]),
       localAnchorB: Vec2(anchorB[0], anchorB[1]),
       enableMotor: true,
       enableLimit: true,
-      lowerAngle,
-      upperAngle,
+      lowerAngle: lower,
+      upperAngle: upper,
       maxMotorTorque: maxTorque,
       referenceAngle: 0,
       collideConnected: false
@@ -362,8 +372,18 @@ function lowestGround(walker, heightAt, xs) {
   };
 }
 
+    // Release every joint motor. A limp rig must be genuinely limp: leaving the
+    // motors energised holds the body in whatever pose it was last driven into,
+    // which is why a killed worm used to freeze standing at attention.
+    function releaseMotors(rig) {
+      for (const joint of rig.joints) {
+        joint.setMotorSpeed(0);
+        joint.setMaxMotorTorque(0);
+      }
+    }
+
     function isGroundContact(body) {
-  for (let edge = body.getContactList(); edge; edge = edge.next) {
+    for (let edge = body.getContactList(); edge; edge = edge.next) {
     if (edge.contact.isTouching()) {
       const a = edge.contact.getFixtureA().getBody();
       const b = edge.contact.getFixtureB().getBody();
@@ -883,6 +903,7 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
       legIK,
       driveJoint,
       isGroundContact,
+      releaseMotors,
       constants: {
         torsoHalfWidth: TORSO_HALF_WIDTH,
         torsoHalfHeight: TORSO_HALF_HEIGHT,

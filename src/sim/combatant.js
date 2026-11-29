@@ -43,7 +43,18 @@
     settleSpin: 1.6,
     settleContactSeconds: 0.22,
     // Give up on waiting for a quiet settle and get up deliberately.
-    forcedRecoverSeconds: 4.0
+    forcedRecoverSeconds: 4.0,
+    // A corpse is frozen once it has been this still for this long, so a settled
+    // body stops costing solver time and stops twitching. A limp ragdoll takes
+    // several seconds to stop rocking, so these are looser than the thresholds
+    // used to decide a live rig has settled.
+    corpseRestSpeed: 0.25,
+    corpseRestSpin: 0.6,
+    corpseRestSeconds: 0.6,
+    // A dead body does not bounce. Damping is what lets a corpse settle instead
+    // of jittering on the terrain chain forever.
+    corpseLinearDamping: 1.6,
+    corpseAngularDamping: 2.4
   });
 
   function create(Planck, world, CharacterRig, options = {}) {
@@ -78,6 +89,8 @@
       // rebuild on every spawn. Fall detection is suppressed for this long after
       // a build while the balance controller settles the rig.
       settleGrace: SPAWN_GRACE_SECONDS,
+      corpseRestTime: 0,
+      corpseFrozen: false,
       recovering: false,
       recoverElapsed: 0,
       righted: false
@@ -194,6 +207,54 @@
       hull.applyLinearImpulse(Vec2(impulse, 0), hull.getWorldCenter(), true);
     }
 
+    // A corpse is a state, not a deletion: the bodies stay so the player can see
+    // what happened. But a settled corpse must stop costing anything, and it
+    // measurably does: 4 corpses take the step from 7.1 ms to 11.3 ms.
+    //
+    // Sleeping cannot be used for this. planck's Contact.update wakes any body
+    // with a touching contact on every step, and a corpse is always touching the
+    // ground, so setAwake(false) is undone immediately. Converting the bodies to
+    // static is what actually stops them: a static body is not integrated and
+    // generates no solver work, and the corpse is already at rest so nothing is
+    // lost visually.
+    //
+    // Three things this has to get right, each of which was a reproduced defect:
+    //  - It must re-arm. A terrain rebuild destroys and recreates the ground
+    //    body, and planck wakes every body touching it, so a frozen corpse is
+    //    woken by the first explosion after a death.
+    //  - It must use the *fastest* body, not the average. One limb still swinging
+    //    at 1.4 u/s is invisible in a mean over twelve bodies.
+    //  - It must require ground contact, or a corpse freezes while still sliding
+    //    down a slope.
+    function settleCorpse(dt) {
+      const rig = state.rig;
+      if (!rig) return;
+
+      if (state.corpseFrozen) {
+        // Re-arm if anything woke the bodies back up.
+        if (rig.bodies.some(body => body.isDynamic())) {
+          state.corpseFrozen = false;
+          state.corpseRestTime = 0;
+        } else {
+          return;
+        }
+      }
+
+      const { fastest, fastestSpin } = motion();
+      const still = fastest < TUNING.corpseRestSpeed &&
+        fastestSpin < TUNING.corpseRestSpin &&
+        anyContact();
+      state.corpseRestTime = still ? state.corpseRestTime + dt : 0;
+      if (state.corpseRestTime < TUNING.corpseRestSeconds) return;
+
+      state.corpseFrozen = true;
+      for (const body of rig.bodies) {
+        body.setLinearVelocity(Vec2(0, 0));
+        body.setAngularVelocity(0);
+        body.setStatic();
+      }
+    }
+
     function anyContact() {
       return CharacterRig.hasRigGroundContact(state.rig);
     }
@@ -202,11 +263,24 @@
       const rig = state.rig;
       let speed = 0;
       let spin = 0;
+      let fastest = 0;
+      let fastestSpin = 0;
       for (const body of rig.bodies) {
-        speed += body.getLinearVelocity().length();
-        spin += Math.abs(body.getAngularVelocity());
+        const bodySpeed = body.getLinearVelocity().length();
+        const bodySpin = Math.abs(body.getAngularVelocity());
+        speed += bodySpeed;
+        spin += bodySpin;
+        if (bodySpeed > fastest) fastest = bodySpeed;
+        if (bodySpin > fastestSpin) fastestSpin = bodySpin;
       }
-      return { speed: speed / rig.bodies.length, spin: spin / rig.bodies.length };
+      return {
+        speed: speed / rig.bodies.length,
+        spin: spin / rig.bodies.length,
+        // A mean hides one limb still swinging, which is exactly the case a
+        // corpse freeze must not mistake for "at rest".
+        fastest,
+        fastestSpin
+      };
     }
 
     // Put the rig back on its feet. This is the same idea as Worms snapping a
@@ -255,14 +329,17 @@
     }
 
     function update(dt = 1 / 50, direction = null) {
-      if (state.eliminated || !state.rig) return;
-      const contacts = state.rig.legs.map(leg => CharacterRig.isGroundContact(leg.foot));
-      state.grounded = contacts.some(Boolean);
-
+      if (!state.rig) return;
+      // A corpse still needs ticking: it has to be frozen once it comes to rest.
       if (state.mode === DOWN) {
         state.stiffness = 0;
+        settleCorpse(dt);
         return;
       }
+      if (state.eliminated) return;
+
+      const contacts = state.rig.legs.map(leg => CharacterRig.isGroundContact(leg.foot));
+      state.grounded = contacts.some(Boolean);
 
       if (state.mode === TUMBLING) {
         state.tumbleTime += dt;
@@ -382,11 +459,22 @@
       state.rig.mode = "limp";
       state.rig.falling = true;
       state.rig.stiffness = 0;
+      // A corpse must actually go limp. Without this the joint motors stay
+      // energised at whatever torque the last stance drive left on them, and the
+      // body is held in its standing pose — a killed worm freezes at attention.
+      CharacterRig.releaseMotors(state.rig);
+      // A dead body does not bounce. Heavy damping is what lets a corpse settle
+      // instead of jittering: a thin limb wedged against the terrain chain
+      // oscillates between 0.1 and 0.8 u/s indefinitely, which would keep the
+      // freeze from ever engaging.
+      for (const body of state.rig.bodies) {
+        body.setLinearDamping(TUNING.corpseLinearDamping);
+        body.setAngularDamping(TUNING.corpseAngularDamping);
+      }
       // A corpse should not shove the living around. In planck a filter group is
       // only non-colliding against an *identical* group index, so a corpse needs
       // its own shared index; the living use -1..-8 and would otherwise still
-      // collide with it. CORPSE_GROUP is also used by the terrain-agnostic
-      // "corpse" set so two corpses do not fight either.
+      // collide with it.
       for (const body of state.rig.bodies) {
         for (let fixture = body.getFixtureList(); fixture; fixture = fixture.getNext()) {
           fixture.setFilterGroupIndex(CORPSE_GROUP);
