@@ -56,13 +56,16 @@ Build a small playable sandbox with:
 - Aiming indicator with full 0–360-degree angle and power; pullback-to-fire input plus precision controls.
 - A basic ballistic projectile.
 - Wind disabled initially; gravity fixed initially.
-- Grid-based terrain with contour collision, terrain holes, and disconnected sections that remain in place.\n- Terrain impact craters and collision rebuild.
+- Grid-based terrain with contour collision, terrain holes, and disconnected sections that remain in place.
+- Terrain impact craters and collision rebuild.
 - Explosion impulse and character knockback.
-- Jointed ragdoll response on direct hits, with a grounded recovery-to-standing state.
+- Every combatant is an articulated ragdoll for its whole life, with a grounded recovery-to-standing state.
 - Left, right, and bottom lethal boundaries; open top.
 - Reset/regenerate control.
 
 This milestone is a physics test, not a complete match. It does not include drafting, AI strategy, the full roster, special weapons, health balancing, or polished match UI. The current terrain is a 2D occupancy grid with contour-chain collision, not a continuous vector-polygon system.
+
+**Status: this milestone is met.** The ragdoll, terrain, ballistics, damage and turn rotation all work. See the repository README for measured behaviour and the known slump limitation.
 
 ## Physics acceptance tests
 
@@ -71,7 +74,7 @@ This milestone is a physics test, not a complete match. It does not include draf
 3. Projectiles follow repeatable ballistic trajectories.
 4. At 100 power and 45 degrees with no wind, a shot can traverse the intended lower-right to upper-left battlefield benchmark.
 5. An explosion creates a visible and physically meaningful crater.
-6. Characters receive consistent knockback and can ragdoll.
+6. Characters receive consistent knockback and tumble as articulated ragdolls.
 7. Terrain edits do not leave invisible collision surfaces or create unstable physics.
 8. Characters launched above the camera remain alive and can return.
 9. Crossing the left, right, or bottom world boundary eliminates a character.

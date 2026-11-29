@@ -49,7 +49,7 @@ The game should prioritize satisfying physics, readable combat, tactical terrain
 
 - Keep character control simple: walk along terrain and perform a modest jump.
 - No climbing, parkour, or large jumps.
-- Physics-driven knockback and ragdoll behavior are important to the feel of combat.
+- Physics-driven knockback and ragdoll behavior are important to the feel of combat. Every combatant is an articulated ragdoll at all times, not a capsule that becomes a ragdoll when hit, and is drawn as a line stick figure.
 - The camera's visible area must remain separate from world boundaries.
 
 ## AI
