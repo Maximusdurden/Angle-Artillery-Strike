@@ -63,8 +63,14 @@ function makeElement(id, rect) {
     value: id === "angle" ? "45" : id === "power" ? "100" : "",
     textContent: "",
     disabled: false,
+    hidden: false,
+    dataset: {},
     style: {},
-    classList: { toggle() {}, add() {}, remove() {} },
+    classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    focus() {},
     addEventListener() {},
     removeEventListener() {},
     setPointerCapture() {},
@@ -75,14 +81,29 @@ function makeElement(id, rect) {
   };
 }
 
+// A minimal localStorage. Tests need to prove an option survives a reload, so
+// the store has to outlive one bootGame() call.
+function createStorage(initial) {
+  const data = new Map(Object.entries(initial || {}));
+  return {
+    getItem(key) { return data.has(key) ? data.get(key) : null; },
+    setItem(key, value) { data.set(key, String(value)); },
+    removeItem(key) { data.delete(key); },
+    clear() { data.clear(); },
+    get length() { return data.size; },
+    get data() { return data; }
+  };
+}
+
 /**
  * Boots the production scripts and returns handles the tests drive.
- * @param {{ width?: number, height?: number, pixelRatio?: number, seed?: number }} options
+ * @param {{ width?: number, height?: number, pixelRatio?: number, seed?: number, storage?: object }} options
  */
 function bootGame(options = {}) {
   const width = options.width ?? 1200;
   const height = options.height ?? 675;
   const pixelRatio = options.pixelRatio ?? 1;
+  const storage = options.storage || createStorage();
 
   const worlds = [];
   const P = Object.assign({}, planck);
@@ -93,6 +114,7 @@ function bootGame(options = {}) {
   };
 
   const elements = new Map();
+  const windowListeners = {};
   const context2d = createRecordingContext();
   const canvas = makeElement("game", { width, height });
   canvas.width = 0;
@@ -101,16 +123,28 @@ function bootGame(options = {}) {
   canvas.clientHeight = height;
   canvas.getContext = () => context2d;
 
+  // Difficulty buttons are looked up by attribute, so the harness has to model
+  // them as real elements rather than returning a fresh stub per call.
+  const difficultyButtons = ["easy", "normal", "hard"].map(name => {
+    const button = makeElement("difficulty-" + name, { width, height });
+    button.dataset.difficulty = name;
+    return button;
+  });
+
   const document = {
-    body: { classList: { toggle() {} } },
+    body: { classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } } },
     getElementById(id) {
       if (id === "game") return canvas;
       if (!elements.has(id)) elements.set(id, makeElement(id, { width, height }));
       return elements.get(id);
     },
+    querySelectorAll(selector) {
+      if (selector === "[data-difficulty]") return difficultyButtons;
+      return [];
+    },
+    querySelector() { return null; },
     addEventListener() {},
-    removeEventListener() {},
-    querySelector() { return null; }
+    removeEventListener() {}
   };
 
   const window = {
@@ -118,10 +152,24 @@ function bootGame(options = {}) {
     CharacterRig: require(path.join(ROOT, "src/character-rig.js")),
     ActiveCharacter: require(path.join(ROOT, "src/sim/active-character.js")),
     Combatant: require(path.join(ROOT, "src/sim/combatant.js")),
+    Palette: require(path.join(ROOT, "src/palette.js")),
+    RenderCharacter: require(path.join(ROOT, "src/render-character.js")),
+    GameOptions: require(path.join(ROOT, "src/options.js")),
+    Effects: require(path.join(ROOT, "src/effects.js")),
     devicePixelRatio: pixelRatio,
-    addEventListener() {},
+    addEventListener(type, handler) {
+      (windowListeners[type] = windowListeners[type] || []).push(handler);
+    },
     removeEventListener() {}
   };
+  // A test can pass a storage whose `localStorage` getter throws, which is what
+  // Safari in private mode does. Assigning normally would hide that.
+  if (options.storage && Object.getOwnPropertyDescriptor(options.storage, "localStorage")) {
+    Object.defineProperty(window, "localStorage",
+      Object.getOwnPropertyDescriptor(options.storage, "localStorage"));
+  } else {
+    window.localStorage = storage;
+  }
 
   const context = vm.createContext({
     window,
@@ -131,11 +179,16 @@ function bootGame(options = {}) {
     console,
     Date,
     Math,
+    JSON,
     globalThis: undefined
   });
 
+  vm.runInContext(read("src/palette.js"), context, { filename: "src/palette.js" });
+  vm.runInContext(read("src/options.js"), context, { filename: "src/options.js" });
+  vm.runInContext(read("src/effects.js"), context, { filename: "src/effects.js" });
   vm.runInContext(read("src/terrain.js"), context, { filename: "src/terrain.js" });
   vm.runInContext(read("src/sim/active-character.js"), context, { filename: "src/sim/active-character.js" });
+  vm.runInContext(read("src/render-character.js"), context, { filename: "src/render-character.js" });
   vm.runInContext(read("src/main.js"), context, { filename: "src/main.js" });
 
   const game = window.__game;
@@ -144,7 +197,18 @@ function bootGame(options = {}) {
     game.createWorld();
   }
 
-  return { game, worlds, canvas, elements, context2d, window, document };
+  // Lets a test deliver a real keydown to the handlers main.js registered,
+  // instead of reaching into its private state.
+  const pressKey = event => {
+    const payload = { preventDefault() {}, repeat: false, ...event };
+    for (const handler of windowListeners.keydown || []) handler(payload);
+  };
+  if (game) game.__pressKey = pressKey;
+
+  return {
+    game, worlds, canvas, elements, context2d, window, document, storage,
+    difficultyButtons, pressKey, windowListeners
+  };
 }
 
-module.exports = { bootGame, createRecordingContext, ROOT };
+module.exports = { bootGame, createRecordingContext, createStorage, ROOT };

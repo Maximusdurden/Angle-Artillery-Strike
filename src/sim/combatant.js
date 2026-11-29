@@ -496,7 +496,7 @@
     return Object.defineProperties(state, Object.getOwnPropertyDescriptors({
       get body() { return state.rig ? state.rig.hull : null; },
       get hasRig() { return Boolean(state.rig); },
-      update, applyBlast, applyImpulse, setMove, jump, kill, destroy, standableX,
+      update, applyBlast, applyImpulse, setMove, jump, kill, destroy, standableX, placeAt,
       get facing() {
         return state.rig && state.rig.walkDirection
           ? Math.sign(state.rig.walkDirection)

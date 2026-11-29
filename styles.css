@@ -197,6 +197,50 @@ body.aim-precision .control-panel { grid-template-columns: auto minmax(150px, 1f
   background: #14232de8;
   box-shadow: 0 4px 16px #0003;
 }
+.hud-buttons { display: flex; gap: 7px; pointer-events: auto; }
+.hud-pause {
+  pointer-events: auto;
+  min-height: 38px;
+  padding: 0 14px;
+  border-color: #ffffff55;
+  background: #14232de8;
+  box-shadow: 0 4px 16px #0003;
+}
+
+/* Pause menu. It covers the battlefield rather than the whole page so the
+   player can still see the frozen game behind it. */
+.pause-menu {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: #0b1218cc;
+  backdrop-filter: blur(2px);
+}
+.pause-menu[hidden] { display: none; }
+.pause-card {
+  width: min(420px, 100%);
+  padding: 20px;
+  border: 1px solid #ffffff2e;
+  border-radius: 14px;
+  background: #16242ee8;
+  box-shadow: 0 24px 64px #0007;
+  text-align: center;
+}
+.pause-card h2 { margin: 0 0 16px; font-size: 22px; letter-spacing: -.02em; }
+.pause-section { display: grid; gap: 8px; margin-bottom: 18px; }
+.pause-label { margin: 0; color: #c7d2d9; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.difficulty-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.difficulty-button { min-height: 44px; color: #e1e9ee; border-color: #425663; background: #243743; }
+.difficulty-button:hover { background: #2d4553; }
+.difficulty-button.is-selected { color: #1c2428; border-color: #f2bd57; background: #f2bd57; }
+.pause-blurb { margin: 0; min-height: 32px; color: #9fb0ba; font-size: 12px; line-height: 1.4; }
+.pause-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pause-actions .button { min-height: 46px; }
+.pause-hint { margin: 14px 0 0; color: #7d8f9a; font-size: 11px; }
+body.paused .control-panel { opacity: .45; pointer-events: none; }
 .aim-mode-button { min-height: 40px; white-space: nowrap; }
 
 @media (orientation: landscape) and (max-height: 600px) {

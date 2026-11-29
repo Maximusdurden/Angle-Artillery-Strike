@@ -50,11 +50,14 @@ The game should prioritize satisfying physics, readable combat, tactical terrain
 - Keep character control simple: walk along terrain and perform a modest jump.
 - No climbing, parkour, or large jumps.
 - Physics-driven knockback and ragdoll behavior are important to the feel of combat. Every combatant is an articulated ragdoll at all times, not a capsule that becomes a ragdoll when hit, and is drawn as a line stick figure.
+- Damage reads as cartoon: a puff of dust and a wobble. Nothing upsetting is drawn at any difficulty — that is a design constraint, not a setting.
+- A combatant's face carries its state: open eyes standing, X eyes tumbling, closed eyes and a frown when down. The face is the state indicator, so a dead combatant looks dead without reading any text.
 - The camera's visible area must remain separate from world boundaries.
 
 ## AI
 
-- Three difficulty levels: Easy, Medium, Hard.
+- Three difficulty levels: Easy, Normal, Hard. Implemented in src/options.js and selectable from the pause menu; the choice persists across reloads.
+- Difficulty currently scales blast radius, carve radius, damage, and knockback, and on Easy turns a fall off the map into a rescue rather than an elimination. It does not yet change AI, because there is no AI.
 - Difficulty primarily changes strategic reasoning, not perfect aim or artificial knowledge.
 - Easy understands basic weapon use, when to move, and immediate danger, but does not plan elaborate tactics.
 - Medium evaluates positioning, target choice, multi-target opportunities, and terrain destruction.

@@ -13,6 +13,13 @@
   const fireButton = document.getElementById("fire");
   const endTurnButton = document.getElementById("end-turn");
   const aimModeButton = document.getElementById("aim-mode");
+  const pauseButton = document.getElementById("pause");
+  const pauseMenu = document.getElementById("pause-menu");
+  const resumeButton = document.getElementById("resume");
+  const restartButton = document.getElementById("restart");
+  const difficultyButtons = Array.from(
+    document.querySelectorAll?.("[data-difficulty]") || []
+  );
 
   if (!window.planck) {
     statusEl.textContent = "Physics library failed to load";
@@ -25,6 +32,10 @@
   const CharacterRig = window.CharacterRig.create(P);
   const ActiveCharacter = window.ActiveCharacter;
   const Combatant = window.Combatant;
+  const Palette = window.Palette;
+  const RenderCharacter = window.RenderCharacter;
+  const GameOptions = window.GameOptions;
+  const Effects = window.Effects.create();
   const WORLD_WIDTH = 24;
   const WORLD_HEIGHT = 13.5;
   const TERRAIN_SAMPLES = 121;
@@ -34,7 +45,10 @@
   const FIXED_STEP = 1 / 50;
   const GRAVITY = 10;
   const POWER_100_SPEED = Math.sqrt(WORLD_WIDTH * GRAVITY);
-  const COLORS = ["#287bd1", "#d64d4d"];
+  // How far an explosion's shove reaches. Deliberately independent of the
+  // difficulty's blast radius: reach and strength are separate knobs, and tying
+  // them together made Easy knock harder than Hard.
+  const KNOCKBACK_REACH = 3.3;
   let world;
   let terrainSystem;
   let characters = [];
@@ -68,6 +82,13 @@
   let canvasWidth = 0;
   let canvasHeight = 0;
   let pixelRatio = 1;
+  let paused = false;
+  let frameClock = 0;
+  // Resolved once, through a guard: reading window.localStorage throws outright
+  // in a browser with cookies blocked, and that must not stop the game booting.
+  const storage = GameOptions.safeStorage(window);
+  let options = GameOptions.read(storage);
+  let difficulty = GameOptions.tuning(options.difficulty);
 
   function mulberry32(value) {
     return function () {
@@ -206,7 +227,7 @@
         Math.abs(other.body.getPosition().x - candidateX) < 0.48)
     });
     Object.assign(actor, {
-      color: COLORS[team], eliminated: false,
+      color: Palette.team(team).body, eliminated: false,
       health: 100, maxHealth: 100,
       aimAngle: team === 0 ? 0 : 180, aimPower: 100
     });
@@ -296,6 +317,21 @@
     projectileHit = null;
     pendingImpact = false;
     cameraY = 0;
+    // A new world must not inherit input or effects from the old one. A key held
+    // when New game is pressed would otherwise walk the new combatant, and a
+    // dust puff from the previous match would hang in the new sky.
+    held = { left: false, right: false, jump: false };
+    jumpQueued = false;
+    jumpBufferTime = 0;
+    coyoteTime = 0;
+    tapMoveDirection = 0;
+    tapMoveRemaining = 0;
+    pullbackPointer = null;
+    pullbackOrigin = null;
+    pullbackDistance = 0;
+    accumulator = 0;
+    lastFrame = 0;
+    Effects.clear();
     restoreActiveAim();
     updateHud();
     statusEl.textContent = "Physics running";
@@ -414,21 +450,24 @@
     fireButton.disabled = true;
   }
 
-  function explode() {
-    if (!projectile) return;
-    const currentPosition = projectile.getPosition();
-    const point = impactPoint || currentPosition;
-    world.destroyBody(projectile);
+  function explode(explicitPoint = null) {
+    if (!projectile && !explicitPoint) return;
+    const currentPosition = projectile ? projectile.getPosition() : null;
+    const point = explicitPoint || impactPoint || currentPosition;
+    if (projectile) world.destroyBody(projectile);
     projectile = null;
     projectileOwner = null;
     projectilePrevious = null;
     impactPoint = null;
     const directHit = projectileHit;
     projectileHit = null;
-    const radius = 1.7;
-    const blastRadius = 2.6;
+    const radius = difficulty.carveRadius;
+    const blastRadius = difficulty.blastRadius;
     const removedCells = terrainSystem.carveCircle(point.x, point.y, radius);
     rebuildTerrain();
+    // Cartoon damage: a puff of dust, never anything upsetting. This is the only
+    // visual an explosion produces, at every difficulty.
+    Effects.puff(point.x, point.y, { radius: radius * 0.9 });
     const damageEvents = [];
 
     for (const character of characters) {
@@ -444,9 +483,11 @@
       } else if (distance < blastRadius) {
         damage = Math.round(18 * (1 - distance / blastRadius));
       }
+      damage = Math.round(damage * difficulty.damageScale);
 
       if (damage > 0) {
         character.health = Math.max(0, character.health - damage);
+        Effects.wobble(character);
         damageEvents.push({
           character, damage, direct: isDirectTarget,
           location: isDirectTarget ? directHit.location : "splash"
@@ -459,10 +500,22 @@
 
       // An explosion is an impulse to every piece of the one rig, not a state
       // change. The rig tumbles, settles, and gets itself back up.
-      const knockback = 4.5 * Math.max(0, 1 - distance / 3.3);
-      const impactStrength = 11 * Math.max(0, 1 - distance / blastRadius);
+      //
+      // The impulse falloff uses a fixed reference distance, not the difficulty's
+      // blast radius. A bigger blast radius on Easy is meant to make a near miss
+      // still count as a hit; if the shove also fell off over that wider radius,
+      // Easy would knock combatants *harder* than Hard at close range, which is
+      // the opposite of what the setting promises. Reach and strength are
+      // separate knobs: blastRadius controls reach, knockbackScale controls
+      // strength.
+      const knockback = 4.5 * Math.max(0, 1 - distance / KNOCKBACK_REACH) * difficulty.knockbackScale;
+      const impactStrength = 11 * Math.max(0, 1 - distance / KNOCKBACK_REACH) * difficulty.knockbackScale;
       if (isDirectTarget || impactStrength > 3.5) {
-        character.applyBlast(point, isDirectTarget ? 11 : 10, blastRadius,
+        // The strength passed here is the impulse magnitude, so it has to carry
+        // the difficulty scale. Passing a bare 10/11 made knockbackScale a
+        // decoration: Easy and Hard shoved identically.
+        const strength = (isDirectTarget ? 11 : 10) * difficulty.knockbackScale;
+        character.applyBlast(point, strength, KNOCKBACK_REACH,
           isDirectTarget ? point : null);
       } else if (knockback > 0) {
         character.applyImpulse(V(dx / Math.max(0.1, distance) * knockback,
@@ -549,6 +602,14 @@
       if (character.eliminated) continue;
       const p = character.body.getPosition();
       if (p.x < 0 || p.x > WORLD_WIDTH || p.y < WORLD_FLOOR) {
+        // On Easy a fall off the map is a rescue, not a death. This is the
+        // "nobody drowns" promise made concrete: the combatant is put back on
+        // the nearest standable ground instead of being removed from the match.
+        if (!difficulty.drowns) {
+          character.placeAt(character.standableX(p.x));
+          statusEl.textContent = "Phew — back on solid ground.";
+          continue;
+        }
         character.eliminated = true;
         character.destroy();
         statusEl.textContent = (character.team === 0 ? "Blue" : "Red") + " character crossed a lethal boundary";
@@ -571,119 +632,14 @@
   }
 
   function drawTerrain(scale, offsetX) {
-    terrainSystem.draw(ctx, (x, y) => worldToScreen(x, y, scale, offsetX));
+    terrainSystem.draw(ctx, (x, y) => worldToScreen(x, y, scale, offsetX), Palette.TERRAIN);
   }
 
   function drawCharacter(character, scale, offsetX) {
-    if (!character.rig) return;
-    const rig = character.rig;
-    const screen = worldToScreen(character.body.getPosition().x, character.body.getPosition().y, scale, offsetX);
-
-    // Stick figure. Each body is drawn as a rounded bone along its own long
-    // axis, with a visible dot at every joint. Drawing the real bodies (rather
-    // than a joint-to-joint skeleton) keeps the ragdoll readable while it
-    // tumbles: you can see each limb rotate and detach independently.
-    const boneWidth = Math.max(2.2, scale * 0.072);
-    const jointRadius = Math.max(1.6, scale * 0.032);
-    const limbColor = character.mode === "down" ? "#5a6470" : "#f2f5f7";
-    const outline = "#17232b";
-
-    for (const piece of rig.pieces) {
-      const body = piece.body;
-      const position = body.getPosition();
-      const point = worldToScreen(position.x, position.y, scale, offsetX);
-      const angle = body.getAngle();
-
-      ctx.save();
-      ctx.translate(point.x, point.y);
-      ctx.rotate(-angle);
-
-      if (piece.name === "head") {
-        const radius = Math.max(3, piece.halfWidth * scale);
-        ctx.beginPath();
-        ctx.arc(0, 0, radius, 0, Math.PI * 2);
-        ctx.fillStyle = character.color;
-        ctx.fill();
-        ctx.lineWidth = Math.max(1.4, scale * 0.022);
-        ctx.strokeStyle = outline;
-        ctx.stroke();
-        // Two eyes so the head reads as a head and its rotation is visible.
-        const eyeOffset = radius * 0.34;
-        const eyeRadius = Math.max(1, radius * 0.16);
-        ctx.fillStyle = outline;
-        for (const side of [-1, 1]) {
-          ctx.beginPath();
-          ctx.arc(side * eyeOffset, -radius * 0.16, eyeRadius, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      } else if (piece.name === "torso") {
-        // A thick rounded bone reads as a body without hiding the limbs.
-        const halfHeight = piece.halfHeight * scale;
-        ctx.lineCap = "round";
-        ctx.lineWidth = Math.max(4, piece.halfWidth * 2 * scale);
-        ctx.strokeStyle = outline;
-        ctx.beginPath();
-        ctx.moveTo(0, -halfHeight);
-        ctx.lineTo(0, halfHeight);
-        ctx.stroke();
-        ctx.lineWidth = Math.max(2.6, (piece.halfWidth * 2 - 0.028) * scale);
-        ctx.strokeStyle = character.color;
-        ctx.stroke();
-      } else if (piece.name.endsWith("-foot")) {
-        // Feet are wide along the body's local X axis, not its Y axis, so they
-        // have to be drawn as a flat bone or they collapse into a stub.
-        const halfLength = piece.halfWidth * scale;
-        ctx.lineCap = "round";
-        ctx.lineWidth = boneWidth;
-        ctx.strokeStyle = outline;
-        ctx.beginPath();
-        ctx.moveTo(-halfLength, 0);
-        ctx.lineTo(halfLength, 0);
-        ctx.stroke();
-        ctx.lineWidth = Math.max(1.6, boneWidth - Math.max(1.4, scale * 0.028));
-        ctx.strokeStyle = limbColor;
-        ctx.stroke();
-      } else {
-        // Arms and legs are long thin bodies, so a bone along the body's local Y
-        // axis is the right read.
-        const halfHeight = piece.halfHeight * scale;
-        ctx.lineCap = "round";
-        ctx.lineWidth = boneWidth;
-        ctx.strokeStyle = outline;
-        ctx.beginPath();
-        ctx.moveTo(0, -halfHeight);
-        ctx.lineTo(0, halfHeight);
-        ctx.stroke();
-        ctx.lineWidth = Math.max(1.6, boneWidth - Math.max(1.4, scale * 0.028));
-        ctx.strokeStyle = limbColor;
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // Joint dot, drawn in world space so it sits exactly at the pivot.
-      if (piece.name !== "head") {
-        ctx.beginPath();
-        ctx.arc(point.x, point.y, jointRadius, 0, Math.PI * 2);
-        ctx.fillStyle = character.color;
-        ctx.fill();
-        ctx.lineWidth = Math.max(1, scale * 0.014);
-        ctx.strokeStyle = outline;
-        ctx.stroke();
-      }
-    }
-
-    const barWidth = scale * 0.72;
-    const barHeight = Math.max(3, scale * 0.055);
-    const barY = -scale * 1.02;
-    ctx.fillStyle = "#17232b";
-    ctx.fillRect(screen.x - barWidth / 2, screen.y + barY, barWidth, barHeight);
-    ctx.fillStyle = character.team === 0 ? "#58a8ff" : "#ff7770";
-    ctx.fillRect(
-      screen.x - barWidth / 2,
-      screen.y + barY,
-      barWidth * Math.max(0, character.health / character.maxHealth),
-      barHeight
-    );
+    return RenderCharacter.drawCharacter(ctx, character, {
+      scale,
+      toScreen: (x, y) => worldToScreen(x, y, scale, offsetX)
+    }, Palette, Effects);
   }
 
   function drawAim(scale, offsetX) {
@@ -770,8 +726,8 @@
     const highest = Math.max(0, livingHighest, rigHighest, projectile ? projectile.getPosition().y : 0);
     cameraY = Math.max(0, highest - 10.4);
     const sky = ctx.createLinearGradient(0, 0, 0, canvasHeight);
-    sky.addColorStop(0, "#9fc7d6");
-    sky.addColorStop(1, "#d8e5d9");
+    sky.addColorStop(0, Palette.SKY.top);
+    sky.addColorStop(1, Palette.SKY.bottom);
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
@@ -784,6 +740,7 @@
     drawAim(scale, offsetX);
     characters.forEach(character => drawCharacter(character, scale, offsetX));
     drawProjectile(scale, offsetX);
+    Effects.draw(ctx, (x, y) => worldToScreen(x, y, scale, offsetX), scale);
     drawDamagePopups(scale, offsetX);
 
     if (characters.some(c => c.eliminated)) {
@@ -792,7 +749,7 @@
       ctx.fillStyle = "#fff";
       ctx.font = "12px system-ui";
       ctx.textAlign = "center";
-      ctx.fillText("Boundary elimination registered · reset to continue testing", canvasWidth / 2, canvasHeight - 13);
+      ctx.fillText("A stick figure has fallen. Press New game to play again.", canvasWidth / 2, canvasHeight - 13);
     }
   }
 
@@ -810,19 +767,66 @@
     checkBoundaries();
     updateRigStability();
     updateTurnTransition();
+    Effects.update(FIXED_STEP);
   }
 
   function frame(timestamp) {
     if (!lastFrame) lastFrame = timestamp;
+    // Cap the elapsed time at one 50 ms slice. A backgrounded tab, a breakpoint,
+    // or a slow first paint can produce a multi-second gap, and replaying it
+    // would run hundreds of physics steps in one frame — the simulation would
+    // visibly teleport. This clamp, not the pause bookkeeping, is what makes a
+    // long gap safe.
     const elapsed = Math.min((timestamp - lastFrame) / 1000, 0.05);
     lastFrame = timestamp;
-    accumulator += elapsed;
-    while (accumulator >= FIXED_STEP) {
-      fixedStep();
-      accumulator -= FIXED_STEP;
+    // A paused game must not accumulate time, or resuming would fast-forward
+    // through every tick that elapsed while the menu was open.
+    if (!paused) {
+      accumulator += elapsed;
+      while (accumulator >= FIXED_STEP) {
+        fixedStep();
+        accumulator -= FIXED_STEP;
+      }
     }
     render();
     requestAnimationFrame(frame);
+  }
+
+  function setPaused(value) {
+    const next = Boolean(value);
+    if (next === paused) return;
+    paused = next;
+    // Drop any held input so a key released while the menu was open cannot
+    // leave the combatant walking after resume.
+    held = { left: false, right: false, jump: false };
+    jumpQueued = false;
+    tapMoveDirection = 0;
+    tapMoveRemaining = 0;
+    accumulator = 0;
+    lastFrame = 0;
+    if (pauseMenu) pauseMenu.hidden = !paused;
+    document.body.classList.toggle("paused", paused);
+    if (pauseButton) pauseButton.setAttribute("aria-expanded", String(paused));
+    if (paused) {
+      statusEl.textContent = "Paused";
+      resumeButton?.focus?.();
+    } else {
+      statusEl.textContent = "Physics running";
+    }
+  }
+
+  function applyDifficulty(value) {
+    options = { ...options, difficulty: GameOptions.normaliseDifficulty(value) };
+    difficulty = GameOptions.tuning(options.difficulty);
+    GameOptions.write(storage, options);
+    for (const button of difficultyButtons) {
+      const selected = button.dataset.difficulty === options.difficulty;
+      button.setAttribute("aria-pressed", String(selected));
+      button.classList.toggle("is-selected", selected);
+    }
+    const blurb = document.getElementById("difficulty-blurb");
+    if (blurb) blurb.textContent = difficulty.blurb;
+    statusEl.textContent = difficulty.label + " — " + difficulty.blurb;
   }
 
   function updateAimModeLabel() {
@@ -970,6 +974,16 @@
     seed = randomSeed();
     createWorld();
   });
+  pauseButton?.addEventListener("click", () => setPaused(!paused));
+  resumeButton?.addEventListener("click", () => setPaused(false));
+  restartButton?.addEventListener("click", () => {
+    setPaused(false);
+    seed = randomSeed();
+    createWorld();
+  });
+  for (const button of difficultyButtons) {
+    button.addEventListener("click", () => applyDifficulty(button.dataset.difficulty));
+  }
   fireButton.addEventListener("click", fire);
   endTurnButton.addEventListener("click", changeTurn);
   aimModeButton.addEventListener("click", () => {
@@ -1026,6 +1040,14 @@
   bindHoldButton("jump", "jump");
 
   window.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      // Auto-repeat must not toggle the menu. Holding Escape would otherwise
+      // flicker the game between paused and running several times a second.
+      if (!event.repeat) setPaused(!paused);
+      return;
+    }
+    if (paused) return;
     if (["ArrowLeft", "ArrowRight", "ArrowUp", " "].includes(event.key)) event.preventDefault();
     if (event.key.toLowerCase() === "a" || event.key === "ArrowLeft") held.left = true;
     if (event.key.toLowerCase() === "d" || event.key === "ArrowRight") held.right = true;
@@ -1076,12 +1098,38 @@
       saveActiveAim();
     },
     setSeed(value) { seed = value; },
-    carve(x, y, radius) { return terrainSystem.carveCircle(x, y, radius); }
+    carve(x, y, radius) { return terrainSystem.carveCircle(x, y, radius); },
+    // Pause and options are part of the game's contract, so tests drive the
+    // same functions the menu buttons call.
+    get paused() { return paused; },
+    setPaused,
+    get difficulty() { return options.difficulty; },
+    get difficultyTuning() { return difficulty; },
+    setDifficulty: applyDifficulty,
+    get options() { return { ...options }; },
+    get effects() { return Effects; },
+    // Drives the real frame loop, including its pause gate, so a test can prove
+    // that pausing stops the clock rather than only setting a flag. The clock is
+    // monotonic across calls, exactly like requestAnimationFrame's timestamp.
+    advanceFrame(milliseconds) {
+      frameClock += milliseconds;
+      frame(frameClock);
+    },
+    // Detonates at an arbitrary point without needing a projectile in flight.
+    explodeAt(x, y) {
+      explode(V(x, y));
+    },
+    // Tests need to simulate a key being held when the menu opens. The real
+    // keydown handler is not reachable from the VM, so this sets the same state.
+    __setHeld(value) {
+      held = { left: false, right: false, jump: false, ...value };
+    }
   };
 
   resize();
   setAimLabels();
   updateAimModeLabel();
+  applyDifficulty(options.difficulty);
   seed = randomSeed();
   createWorld();
   requestAnimationFrame(frame);

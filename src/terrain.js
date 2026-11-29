@@ -265,8 +265,9 @@
       return removed;
     }
 
-    draw(context, worldToScreen) {
+    draw(context, worldToScreen, palette) {
       if (!this.loops.length) return;
+      const colors = palette || { top: "#6e986a", bottom: "#344e3d", edge: "#31533e" };
       context.beginPath();
       for (const loop of this.loops) {
         const first = worldToScreen(loop[0][0] * this.cellSize,
@@ -280,11 +281,11 @@
         context.closePath();
       }
       const gradient = context.createLinearGradient(0, 0, 0, context.canvas.clientHeight || context.canvas.height);
-      gradient.addColorStop(0, "#6e986a");
-      gradient.addColorStop(1, "#344e3d");
+      gradient.addColorStop(0, colors.top);
+      gradient.addColorStop(1, colors.bottom);
       context.fillStyle = gradient;
       context.fill("evenodd");
-      context.strokeStyle = "#31533e";
+      context.strokeStyle = colors.edge;
       context.lineWidth = 2;
       context.stroke();
     }

@@ -4,14 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#101820">
-  <meta name="description" content="A physics-first artillery game prototype.">
-  <title>Angle Artillery Strike — Physics Lab</title>
+  <meta name="description" content="A stick-figure artillery game with wobbly ragdoll physics.">
+  <title>Angle Artillery Strike</title>
   <link rel="stylesheet" href="styles.css">
   <script src="https://cdn.jsdelivr.net/npm/planck@1.5.1/dist/planck.min.js"></script>
+  <script src="src/palette.js" defer></script>
+  <script src="src/options.js" defer></script>
+  <script src="src/effects.js" defer></script>
   <script src="src/terrain.js" defer></script>
   <script src="src/character-rig.js" defer></script>
   <script src="src/sim/active-character.js" defer></script>
   <script src="src/sim/combatant.js" defer></script>
+  <script src="src/render-character.js" defer></script>
   <script src="src/main.js" defer></script>
 </head>
 <body>
@@ -19,28 +23,51 @@
     <header class="topbar">
       <div>
         <p class="eyebrow">ANGLE ARTILLERY STRIKE</p>
-        <h1>Physics Lab</h1>
+        <h1>Stick Figures at War</h1>
       </div>
       <div class="top-actions">
-        <span id="status" class="status" role="status">Initializing physics…</span>
+        <span id="status" class="status" role="status">Starting up…</span>
         
       </div>
     </header>
 
     <section class="game-frame" aria-label="Game battlefield">
-      <canvas id="game" aria-label="Physics sandbox battlefield"></canvas>
-      <div class="orientation-lock" aria-live="polite"><strong>Landscape required</strong><span>Rotate your device to play.</span></div>
+      <canvas id="game" aria-label="Battlefield"></canvas>
+      <div class="orientation-lock" aria-live="polite"><strong>Turn your device sideways</strong><span>The battlefield needs a wide screen.</span></div>
       <div class="hud">
         <div class="turn-card">
-          <span class="eyebrow">ACTIVE COMBATANT</span>
+          <span class="eyebrow">YOUR TURN</span>
           <strong id="active-name">Blue 1</strong>
           <span id="seed-label" class="muted">Seed —</span>
         </div>
-        <button id="new-map" class="button button-secondary hud-new-game">New game</button>
+        <div class="hud-buttons">
+          <button id="new-map" class="button button-secondary hud-new-game">New game</button>
+          <button id="pause" class="button button-secondary hud-pause" aria-expanded="false" aria-controls="pause-menu" aria-label="Pause">Pause</button>
+        </div>
+      </div>
+
+      <div id="pause-menu" class="pause-menu" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
+        <div class="pause-card">
+          <h2 id="pause-title">Paused</h2>
+          <div class="pause-section">
+            <p class="pause-label">How hard should it be?</p>
+            <div class="difficulty-row" role="group" aria-label="Difficulty">
+              <button class="button difficulty-button" data-difficulty="easy" aria-pressed="false">Easy</button>
+              <button class="button difficulty-button" data-difficulty="normal" aria-pressed="true">Normal</button>
+              <button class="button difficulty-button" data-difficulty="hard" aria-pressed="false">Hard</button>
+            </div>
+            <p id="difficulty-blurb" class="pause-blurb">The way the game is meant to play.</p>
+          </div>
+          <div class="pause-actions">
+            <button id="resume" class="button button-primary">Keep playing</button>
+            <button id="restart" class="button button-secondary">New game</button>
+          </div>
+          <p class="pause-hint">Press Escape to come back here any time.</p>
+        </div>
       </div>
     </section>
 
-    <section class="control-panel" aria-label="Prototype controls">
+    <section class="control-panel" aria-label="Controls">
       <div class="movement-buttons" aria-label="Touch movement controls">
         <button id="move-left" class="button button-secondary hold-button touch-control" aria-label="Walk left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5 7.5 12l7 7M8 12h12"/></svg></button>
         <button id="move-right" class="button button-secondary hold-button touch-control" aria-label="Walk right"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 5 7 7-7 7M16 12H4"/></svg></button>
@@ -59,8 +86,7 @@
         <button id="aim-mode" class="button button-secondary aim-mode-button" type="button">Aim: Pullback</button>
       </div>
       <button id="jump" class="button button-secondary hold-button touch-control jump-button" aria-label="Jump"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6M5 19h14"/></svg></button>
-    </section>
-    <footer class="footnote">Prototype damage values are provisional. Landscape now uses a fixed full-screen play surface. Articulated character physics and pullback aiming are experimental; map zoom/pan, AI, wind, and full match flow remain in development.</footer>
+    </section>
   </main>
 </body>
 </html>

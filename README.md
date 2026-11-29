@@ -6,17 +6,19 @@ The distinguishing feature is the physics: every combatant is a twelve-body arti
 
 ## Project status
 
-**Playable physics prototype.** The ragdoll, terrain, ballistics, damage and turn rotation work. The game around them does not exist yet: no wind, no weapon selection, no ammo, no win condition, no pause menu, and no options.
+**Playable.** The ragdoll, terrain, ballistics, damage, turn rotation, stick-figure art, pause menu and difficulty options all work. What is still missing is the match around them: no wind, no weapon selection, no ammo, no win condition.
 
 | Working | Not built yet |
 |---|---|
 | Always-on 12-body ragdoll per combatant | Wind |
-| Stick-figure rendering | Weapon variety and ammo |
+| Stick-figure rendering with reactive faces | Weapon variety and ammo |
 | Destructible terrain (occupancy grid + chain fixtures) | Water and drowning |
 | Projectile ballistics with blast falloff | Win condition and match flow |
-| Direct-hit regions (head / chest / legs) and splash damage | Pause menu and options |
-| Turn rotation with settle-before-advance | Camera follow, audio, AI |
-| Corpses that go limp, settle and freeze | Roster draft |
+| Direct-hit regions (head / chest / legs) and splash damage | Camera follow, audio, AI |
+| Turn rotation with settle-before-advance | Roster draft |
+| Corpses that go limp, settle and freeze | |
+| Pause menu with Easy / Normal / Hard, persisted | |
+| Cartoon damage: dust puff and wobble, never anything upsetting | |
 
 Known defects are listed under [Known limitations](#known-limitations) rather than hidden.
 
@@ -24,7 +26,7 @@ Known defects are listed under [Known limitations](#known-limitations) rather th
 
 ```sh
 npm install
-npm test          # 79 tests, ~100 s
+npm test          # 107 tests, ~75 s
 ```
 
 Then open `index.html` in a modern browser. An internet connection is required on first load so the pinned Planck.js physics library can come from jsDelivr.
@@ -39,8 +41,39 @@ Then open `index.html` in a modern browser. An internet connection is required o
 | Aim angle / Power sliders | Set the shot |
 | **Aim: Pullback** | Switch to drag-to-aim, which hides the sliders |
 | **End turn** | Pass to the next combatant |
+| `Escape` | Pause and open the menu |
 
 Touch controls mirror the keyboard: hold-buttons for walking and jumping, and a pullback aim mode for dragging a shot.
+
+## How the art works
+
+**The figure is drawn from the physics bodies, not from a skeleton.** Each of the twelve bodies becomes one rounded bone along its own long axis, so when the ragdoll tumbles you can see every limb rotate independently. Drawing a joint-to-joint skeleton instead would hide exactly the thing the ragdoll exists to show.
+
+**The head is drawn larger than its physics body.** The physical head is a 0.135-unit circle, which is a 13px dot at the game's default zoom — too small for a face. It is drawn at 1.35× so two eyes and a mouth fit, and the eyes are the whole reason to draw a head at all.
+
+**The torso is a line, not a slab.** A stick figure's body is close to its limbs in weight. Drawing the torso as a thick rounded block turns the figure into a blob and hides the arms behind it.
+
+**The face is the state indicator.** A standing combatant has open eyes; a tumbling one has X eyes; a dead one has closed eyes and a small frown. This is the cheapest change that makes a stick figure read as alive, and it gives the corpse state a visual identity instead of a grey tint alone.
+
+**Every colour lives in `src/palette.js`.** Team colours, the downed palette, sky, terrain, aim, projectile and puff. Scattering hex literals through the renderer is how a prototype ends up with four slightly different blues.
+
+## How the options work
+
+**Three difficulties, not a toggle.** Easy, Normal and Hard are a table in `src/options.js`, and every value in that table is consumed by the game:
+
+| Knob | Easy | Normal | Hard |
+|---|---|---|---|
+| Blast radius (reach) | 3.1 | 2.6 | 2.2 |
+| Carve radius | 1.5 | 1.7 | 1.8 |
+| Damage scale | 0.75 | 1.0 | 1.15 |
+| Knockback scale | 0.7 | 1.0 | 1.25 |
+| Falls off the map | rescued | eliminated | eliminated |
+
+**Reach and strength are separate knobs.** The blast radius controls how far a hit *counts*; the knockback scale controls how hard it *shoves*. Tying the shove's falloff to the blast radius made Easy knock combatants harder than Hard at close range, because a wider radius means a larger falloff term — the opposite of what the setting promises.
+
+**The choice is persisted and untrusted.** It is written to `localStorage` and read back on load. A browser in private mode throws on access and a hand-edited value can name a difficulty that does not exist; both fall back to Normal.
+
+**Pausing stops the clock without desyncing it.** The frame loop skips the accumulator entirely while paused and resets it on resume, so a menu left open for a minute does not fast-forward a minute of physics when it closes. Held input is dropped on pause so a key released behind the menu cannot leave a combatant walking.
 
 ## How the physics works
 
@@ -90,29 +123,31 @@ This is cosmetic. Worms stand, do not fall, and do not teleport. It is logged ra
 |---|---|---|
 | **Walking is fragile** | **Real defect** | Holding a direction destabilises the rig after ~1–2.5 s. Short taps work. Highest-priority physics item. |
 | The slump | Cosmetic | Rigs stand but fold over their own legs. Median 6.4° tilt against vertical. |
-| No pause menu or options | Missing feature | Sprint 4. |
 | No win condition | Missing feature | Turn rotation exists; the match never ends. |
-| Placeholder copy in the HUD | Cosmetic | Prototype disclaimer text is still shown. |
 
 ## Architecture
 
 ```
-index.html            markup and control surface
-styles.css            layout, landscape-first
-src/terrain.js        TerrainSystem: occupancy grid, chain fixtures, surfaceAt, terrainAngleAt
-src/character-rig.js  the 12-body / 11-joint rig, stance controller, fall detection
-src/sim/combatant.js  one combatant: state machine, balance, blast, recovery, corpse
-src/main.js           game loop, ballistics, damage, turn rotation, rendering
-test/                 node --test suite
+index.html              markup and control surface
+styles.css              layout, landscape-first
+src/palette.js          every colour the game draws, in one place
+src/options.js          difficulty table, localStorage persistence
+src/effects.js          cartoon damage: dust puffs and wobbles
+src/terrain.js          TerrainSystem: occupancy grid, chain fixtures, surfaceAt, terrainAngleAt
+src/character-rig.js    the 12-body / 11-joint rig, stance controller, fall detection
+src/sim/combatant.js    one combatant: state machine, balance, blast, recovery, corpse
+src/render-character.js the stick-figure renderer, including the face
+src/main.js             game loop, pause, ballistics, damage, turn rotation
+test/                   node --test suite
 ```
 
 `src/sim/active-character.js` is a legacy single-body character. It is no longer used by the game but is still required by three test files; deciding whether it is a test fixture or should be deleted is an open task.
 
 ### Testing
 
-`npm test` runs 79 tests with `node --test`. Two things about the suite are worth knowing:
+`npm test` runs 107 tests with `node --test`. Two things about the suite are worth knowing:
 
-- **`test/browser-harness.cjs`** boots the real `src/main.js` inside a VM against a *recording* 2D canvas context, so rendering can be asserted on without a browser. `bootGame({ seed })` returns `{ game, context2d }`; `context2d.strokes` holds the paint state at each stroke.
+- **`test/browser-harness.cjs`** boots the real `src/main.js` inside a VM against a *recording* 2D canvas context, so rendering can be asserted on without a browser. `bootGame({ seed, storage })` returns `{ game, context2d, storage, difficultyButtons }`; `context2d.strokes` holds the paint state at each stroke. Pass a `storage` from `createStorage()` to test persistence across a reload.
 - **Every assertion is mutation-verified.** Two separate vacuous tests have been caught this way — one reimplemented the formula it was testing, another counted joint dots instead of eyes. If you cannot name the mutation that breaks a test, the test is not finished.
 
 ## Documentation

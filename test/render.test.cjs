@@ -50,7 +50,7 @@ test("stick figures use thin bones instead of the old thick limb blocks", () => 
   const scale = Math.min(canvas.clientWidth / 24, canvas.clientHeight / 13.5);
   const torsoWidth = 0.17 * 2 * scale;
   const limbStrokes = context2d.strokes.filter(
-    stroke => stroke.strokeStyle === "#f2f5f7" || stroke.strokeStyle === "#5a6470");
+    stroke => stroke.strokeStyle === "#eef6ff" || stroke.strokeStyle === "#b3bcc4");
   assert.ok(limbStrokes.length > 0, "no limb bones were stroked");
 
   const widest = Math.max(...limbStrokes.map(stroke => stroke.lineWidth));
@@ -78,7 +78,7 @@ test("every combatant is drawn at a finite on-screen position", () => {
   }
 });
 
-test("an eliminated combatant is drawn in the downed colour while the living stay bright", () => {
+test("an eliminated combatant is drawn in the downed colour while the living keep their team colour", () => {
   const harness = bootGame({ seed: 9911 });
   const game = harness.game;
   const victim = game.characters[0];
@@ -89,19 +89,30 @@ test("an eliminated combatant is drawn in the downed colour while the living sta
   harness.context2d.strokes.length = 0;
   game.render();
 
+  const palette = harness.window.Palette;
+  const limbColours = new Set([
+    palette.TEAMS[0].limb, palette.TEAMS[1].limb, palette.DOWNED.limb
+  ]);
   const limbStrokes = harness.context2d.strokes.filter(
-    stroke => stroke.strokeStyle === "#f2f5f7" || stroke.strokeStyle === "#5a6470");
-  const downed = limbStrokes.filter(stroke => stroke.strokeStyle === "#5a6470").length;
-  const standing = limbStrokes.filter(stroke => stroke.strokeStyle === "#f2f5f7").length;
+    stroke => limbColours.has(stroke.strokeStyle));
+  const downed = limbStrokes.filter(stroke => stroke.strokeStyle === palette.DOWNED.limb).length;
 
   // Each limb piece is stroked twice: once in the dark outline colour and once
   // in the limb colour, so the limb colour itself appears once per piece.
   const limbPieces = victim.rig.pieces.filter(
     piece => piece.name !== "head" && piece.name !== "torso").length;
-  const living = game.characters.filter(c => c !== victim && c.rig).length;
+  const living = game.characters.filter(c => c !== victim && c.rig);
 
   assert.equal(downed, limbPieces,
     `the eliminated combatant drew ${downed} downed limb strokes, expected ${limbPieces}`);
-  assert.equal(standing, living * limbPieces,
-    `expected the ${living} living combatants to draw ${living * limbPieces} bright limb strokes`);
+
+  // The living must keep their own team's limb colour, not a shared white: a
+  // single-colour filter here is what let the two teams look identical.
+  for (const team of [0, 1]) {
+    const expected = living.filter(c => c.team === team).length * limbPieces;
+    const actual = limbStrokes.filter(
+      stroke => stroke.strokeStyle === palette.TEAMS[team].limb).length;
+    assert.equal(actual, expected,
+      `team ${team} drew ${actual} limb strokes in its own colour, expected ${expected}`);
+  }
 });

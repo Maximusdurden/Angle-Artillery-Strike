@@ -82,7 +82,7 @@ npm install
 npm test
 ```
 
-GitHub Actions is the authoritative execution environment when local dependency installation is unavailable. The suite currently contains 79 tests. It covers reference locomotion, rig structure and motor coverage, IK geometry, motor-sign verification, swing-clearance regression, bilateral symmetry, spawn settling, repeatable flat/20°/35° upright stance acceptance across eight fixed seeds, flat-ground articulated walking, the complete jump/landing cycle, fall-trigger thresholds, corpse limpness and freezing, upper-body joint limits, and the always-on ragdoll state machine. The 35° acceptance allows up to 0.06 seconds of cumulative no-foot-contact time in a three-second run.
+GitHub Actions is the authoritative execution environment when local dependency installation is unavailable. The suite currently contains 107 tests. It covers reference locomotion, rig structure and motor coverage, IK geometry, motor-sign verification, swing-clearance regression, bilateral symmetry, spawn settling, repeatable flat/20°/35° upright stance acceptance across eight fixed seeds, flat-ground articulated walking, the complete jump/landing cycle, fall-trigger thresholds, corpse limpness and freezing, upper-body joint limits, the always-on ragdoll state machine, stick-figure geometry (each bone drawn at its body, a collapsed rig detected, the head large enough for a face), the pause gate, every difficulty knob, option persistence, and the cartoon-damage effects. The 35° acceptance allows up to 0.06 seconds of cumulative no-foot-contact time in a three-second run.
 
 ## Scope and next steps
 

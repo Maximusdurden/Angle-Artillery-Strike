@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const planck = require("planck");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const { bootGame: bootHarness } = require("./browser-harness.cjs");
 
 // Boots the real browser entry point (index.html script order) in a VM with a
 // stub canvas, then returns the window.__game test hook. The world is rebuilt
@@ -15,50 +16,9 @@ const vm = require("node:vm");
 const TEST_SEED = 20261128;
 
 function bootGame() {
-  const elements = new Map();
-  const makeElement = id => ({
-    id,
-    value: id === "angle" ? "45" : id === "power" ? "100" : "",
-    textContent: "", disabled: false, style: {},
-    addEventListener() {},
-    setPointerCapture() {},
-    getBoundingClientRect() { return { width: 1200, height: 675, left: 0, top: 0 }; }
-  });
-  const context2d = { setTransform() {} };
-  const canvas = makeElement("game");
-  canvas.width = 0;
-  canvas.height = 0;
-  canvas.clientHeight = 675;
-  canvas.getContext = () => context2d;
-  const document = {
-    body: { classList: { toggle() {} } },
-    getElementById(id) {
-      if (id === "game") return canvas;
-      if (!elements.has(id)) elements.set(id, makeElement(id));
-      return elements.get(id);
-    },
-    addEventListener() {}
-  };
-  const window = {
-    planck,
-    CharacterRig: require("../src/character-rig.js"),
-    ActiveCharacter: require("../src/sim/active-character.js"),
-    Combatant: require("../src/sim/combatant.js"),
-    devicePixelRatio: 1,
-    addEventListener() {}
-  };
-  const context = vm.createContext({
-    window, document, performance: { now: () => 0 },
-    requestAnimationFrame() {}, console, Date
-  });
-  for (const path of ["src/terrain.js", "src/character-rig.js",
-    "src/sim/active-character.js", "src/sim/combatant.js", "src/main.js"]) {
-    vm.runInContext(fs.readFileSync(path, "utf8"), context, { filename: path });
-  }
-  assert.ok(window.__game, "browser entry point did not expose the test hook");
-  window.__game.setSeed(TEST_SEED);
-  window.__game.createWorld();
-  return window.__game;
+  const harness = bootHarness({ seed: TEST_SEED });
+  assert.ok(harness.game, "browser entry point did not expose the test hook");
+  return harness.game;
 }
 
 // The top solid cell in a mask column, expressed as a world Y surface.
