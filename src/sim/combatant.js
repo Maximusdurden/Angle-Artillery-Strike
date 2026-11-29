@@ -5,11 +5,51 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
+  // One combatant is one articulated rig, alive from spawn to death. There is no
+  // single-body "active" mode and no ragdoll handoff: a hit is an impulse, not a
+  // state change. The rig is always simulated; "standing" only means the stance
+  // controller is driving the joints.
+  const STANDING = "standing";
+  const TUMBLING = "tumbling";
+  const DOWN = "down";
+
+  // Filter group shared by every corpse. In planck two bodies only skip collision
+  // when their group indices are equal and non-zero, so "dead" needs one shared
+  // index that no living rig uses (those are -1..-8). Terrain has group 0 and so
+  // still collides, which is what makes corpses settle on the ground.
+  const CORPSE_GROUP = -1000;
+
+  // Grace period after a rig is built or rebuilt during which a fall is not
+  // declared. A new rig is placed upright onto sloped ground and always rocks
+  // for a moment while it settles.
+  const SPAWN_GRACE_SECONDS = 0.6;
+
+  // Tuning. These are arcade values, not physically derived: a slightly stiff
+  // ragdoll reads better and stands far more reliably than an accurate one.
+  const TUNING = Object.freeze({
+    // How hard the torso is held upright, scaled by hull mass.
+    balanceKp: 9,
+    balanceKd: 2.2,
+    balanceTorqueLimit: 0.85,
+    // Lateral hold: keep the torso over the stance centre so the rig does not
+    // creep downhill until its centre of mass leaves the support polygon.
+    holdKp: 7,
+    holdDp: 12,
+    holdForceLimit: 0.9,
+    // Ramp back to full drive after the rig has settled.
+    recoverSeconds: 0.55,
+    // Settle thresholds for leaving TUMBLING.
+    settleSpeed: 0.55,
+    settleSpin: 1.6,
+    settleContactSeconds: 0.22,
+    // Give up on waiting for a quiet settle and get up deliberately.
+    forcedRecoverSeconds: 4.0
+  });
+
   function create(Planck, world, CharacterRig, options = {}) {
     const Vec2 = Planck.Vec2;
+    const GRAVITY = options.gravity ?? 10;
     const heightAt = options.heightAt || (() => 0);
-    // Default to "no ground" so a caller that forgets to supply the probe is
-    // conservative rather than silently treating holes as solid floor.
     const hasGround = options.hasGround || (() => false);
     const terrainAngleAt = options.terrainAngleAt || (() => 0);
     const settingsForX = options.settingsForX || (() => ({}));
@@ -17,61 +57,39 @@
     const team = options.team ?? 0;
     const number = options.number ?? 1;
     const collisionGroup = options.collisionGroup ?? -1;
-    const maxRecoverySeconds = options.maxRecoverySeconds ?? 6;
+    const worldWidth = options.worldWidth || 24;
 
     const state = {
       team, number, collisionGroup,
-      active: null, rig: null, body: null,
-      mode: "active", grounded: false, stableTime: 0,
-      ragdollElapsed: 0
+      rig: null,
+      mode: STANDING,
+      stiffness: 1,
+      grounded: false,
+      eliminated: false,
+      // How long the rig has been continuously grounded and still. canMove()
+      // gates locomotion on it, so it must exist from construction or the
+      // comparison is NaN and locomotion never unlocks.
+      stableTime: 0,
+      settleTime: 0,
+      tumbleTime: 0,
+      // A freshly built rig has its feet on the terrain but its upper bodies are
+      // still in the nominal stance, so on a slope it drops a few centimetres and
+      // rocks. That is not a knock-down, and treating it as one would burn a
+      // rebuild on every spawn. Fall detection is suppressed for this long after
+      // a build while the balance controller settles the rig.
+      settleGrace: SPAWN_GRACE_SECONDS,
+      recovering: false,
+      recoverElapsed: 0,
+      righted: false
     };
 
-    function tagRagdoll(rig) {
-      for (const piece of rig.pieces) {
-        const part = piece.name;
-        piece.body.setUserData({ kind: "character", team, number, part });
-        const location = part === "head" ? "head" :
-          part.includes("leg") || part.includes("foot") ? "legs" : "chest";
-        for (let fixture = piece.body.getFixtureList(); fixture; fixture = fixture.getNext()) {
-          fixture.setUserData({ kind: "character", location, part });
-        }
-      }
-      rig.settings = settingsForX(rig.hull.getPosition().x);
-      rig.hasGround = hasGround;
-    }
-
-    function createActive(x) {
-      // Never place a body in a column carved through to the world floor.
-      const spawnX = hasGround(x) ? x : findStandableX(x);
-      state.active = options.ActiveCharacter.create(Planck, world, {
-        x: spawnX, heightAt, collisionGroup, team, number
-      });
-      state.body = state.active.body;
-      state.active.snapToGround(0);
-      state.body.setUserData({ kind: "character", team, number, part: "active-body" });
-      for (let fixture = state.body.getFixtureList(); fixture; fixture = fixture.getNext()) {
-        const data = fixture.getUserData() || {};
-        fixture.setUserData({
-          kind: "character", location: data.location || "chest",
-          part: data.part || "active-body"
-        });
-      }
-      state.rig = null;
-      state.mode = "active";
-      state.grounded = false;
-      state.stableTime = 0;
-    }
-
-    createActive(options.x ?? 0);
-
-    function findStandableX(originX) {
-      const center = Math.max(0.35, Math.min((options.worldWidth || 24) - 0.35, originX));
+    function standableX(originX) {
+      const center = Math.max(0.35, Math.min(worldWidth - 0.35, originX));
       const offsets = [0];
-      for (let i = 1; i <= 20; i++) offsets.push(i * 0.15, -i * 0.15);
+      for (let i = 1; i <= 24; i++) offsets.push(i * 0.15, -i * 0.15);
       for (const offset of offsets) {
         const x = center + offset;
-        if (x < 0.35 || x > (options.worldWidth || 24) - 0.35) continue;
-        // A column carved through to the world floor has nowhere to stand.
+        if (x < 0.35 || x > worldWidth - 0.35) continue;
         if (!hasGround(x)) continue;
         if (Math.abs(terrainAngleAt(x)) > 50 * Math.PI / 180) continue;
         if (isOccupied(x, state)) continue;
@@ -80,109 +98,324 @@
       return center;
     }
 
-    function recover(forceRelocate = false) {
-      if (!state.rig) return false;
-      const rig = state.rig;
-      const currentX = rig.hull.getPosition().x;
-      const stable = CharacterRig.rigIsStable(rig);
-      const x = forceRelocate || !stable ? findStandableX(currentX) : currentX;
-      for (const body of rig.bodies) world.destroyBody(body);
-      createActive(x);
-      state.ragdollElapsed = 0;
-      return true;
+    function buildRig(x) {
+      const settings = settingsForX(x);
+      const rig = CharacterRig.createStanceRig(
+        world, x, heightAt, terrainAngleAt,
+        settings.stanceHalfWidth ?? 0.12,
+        settings.pelvisRatio ?? 0.95,
+        0, 0, 0.6,
+        settings.bendMode ?? "side",
+        settings.highSideBend ?? 0.4,
+        settings.lowSideBend ?? 1,
+        collisionGroup
+      );
+      rig.settings = settings;
+      rig.hasGround = hasGround;
+      rig.walkSpeed = options.walkSpeed ?? 0.45;
+      rig.walkDirection = 0;
+      rig.mode = "active";
+      rig.falling = false;
+      rig.stiffness = 1;
+      rig.stanceTargets = rig.legs.map(leg => leg.foot.getPosition().x);
+      rig.noContactTime = 0;
+      rig.outsideSupportTime = 0;
+      rig.limpElapsed = 0;
+      for (const piece of rig.pieces) {
+        piece.body.setUserData({ kind: "character", team, number, part: piece.name });
+      }
+      return rig;
     }
 
-    function enterRagdoll(impulse = Vec2(0, 0), hitPoint = null) {
-      if (state.mode !== "active") {
-        if (state.rig) state.rig.hit(impulse, state.rig.hull, hitPoint);
-        return false;
-      }
-      const active = state.active;
-      const sourcePosition = active.body.getPosition();
-      const sourceVelocity = active.body.getLinearVelocity();
-      const settings = settingsForX(sourcePosition.x);
-      active.destroy();
-      state.active = null;
-
-      const rig = CharacterRig.createStanceRig(
-        world, sourcePosition.x, heightAt, terrainAngleAt,
-        settings.stanceHalfWidth, settings.pelvisRatio, 0, 0, 0.6,
-        settings.bendMode, settings.highSideBend, settings.lowSideBend, collisionGroup
-      );
-      const target = Vec2(sourcePosition.x, sourcePosition.y + 0.95);
-      const original = rig.hull.getPosition();
-      const offset = Vec2(target.x - original.x, target.y - original.y);
-      for (const body of rig.bodies) {
-        const p = body.getPosition();
-        body.setTransform(Vec2(p.x + offset.x, p.y + offset.y), body.getAngle());
-        body.setLinearVelocity(sourceVelocity);
-        body.setAngularVelocity(0);
-      }
-      tagRagdoll(rig);
-      state.rig = rig;
-      state.body = rig.hull;
-      state.mode = "ragdoll";
-      state.ragdollElapsed = 0;
-      state.stableTime = 0;
+    function placeAt(x) {
+      if (state.rig) for (const body of state.rig.bodies) world.destroyBody(body);
+      state.rig = buildRig(x);
+      state.mode = STANDING;
+      state.stiffness = 1;
+      state.settleTime = 0;
+      state.tumbleTime = 0;
+      state.recovering = false;
+      state.recoverElapsed = 0;
+      state.righted = false;
       state.grounded = false;
-      rig.hit(impulse, rig.hull, hitPoint);
-      return true;
+      state.stableTime = 0;
+      state.settleGrace = SPAWN_GRACE_SECONDS;
+    }
+
+    const spawnX = options.x ?? 0;
+    placeAt(hasGround(spawnX) ? spawnX : standableX(spawnX));
+
+    // The torso is the heaviest piece, so holding it upright is enough to keep
+    // the assembly standing. The target is true vertical, not the terrain
+    // normal: the rig is built upright (terrainTiltBlend 0) and each foot is
+    // placed independently by heightAt, so on a hill the stance straddles the
+    // slope while the body stays plumb. Targeting the slope angle here instead
+    // asks the torso to lean while the legs are built straight, and the two
+    // fight until the rig topples.
+    //
+    // Measured contribution: none yet. Removing the torque below changes neither
+    // the idle tipover count (2 either way over 40 combatant-minutes) nor blast
+    // recovery (24/24 upright, 31 vs 32 ticks). It is kept because it is the only
+    // thing holding the torso plumb by design rather than by luck, and because
+    // Sprint 3 is where ragdoll feel gets tuned. If Sprint 3 cannot show it
+    // earning its place, delete it rather than leave it as decoration.
+    //
+    // The lateral hold below is the piece that measurably works: without it the
+    // same run goes from 2 tipovers to 12.
+    function applyBalance() {
+      const rig = state.rig;
+      const hull = rig.hull;
+      const angle = CharacterRig.wrapAngle(hull.getAngle());
+      const spin = hull.getAngularVelocity();
+      const mass = hull.getMass();
+      const limit = mass * GRAVITY * TUNING.balanceTorqueLimit;
+
+      // Torque holds the torso plumb.
+      if (Math.abs(angle) > 0.02 || Math.abs(spin) > 0.2) {
+        const torque = -angle * TUNING.balanceKp * mass - spin * TUNING.balanceKd * mass;
+        hull.applyTorque(Math.max(-limit, Math.min(limit, torque)), true);
+      }
+
+      // Torque alone cannot stop a rig drifting downhill: on a slope gravity's
+      // tangential component pushes the whole assembly until the centre of mass
+      // leaves the support polygon and it topples. Hold the hull over the stance
+      // centre with a velocity servo on the linear velocity instead. This is what
+      // a person does when standing on a hill, and it is what keeps the rig on
+      // its feet instead of relying on a rebuild every few seconds.
+      const stanceCenter = (rig.stanceTargets[0] + rig.stanceTargets[1]) / 2;
+      const offset = hull.getPosition().x - stanceCenter;
+      const velocity = hull.getLinearVelocity();
+      const targetVelocity = -offset * TUNING.holdKp;
+      const desired = targetVelocity - velocity.x;
+      const maxImpulse = mass * GRAVITY * TUNING.holdForceLimit * (1 / 50);
+      const impulse = Math.max(-maxImpulse, Math.min(maxImpulse, desired * mass * TUNING.holdDp));
+      // Applied at the hull's centre so it translates without adding spin, which
+      // the torque above would then have to fight.
+      hull.applyLinearImpulse(Vec2(impulse, 0), hull.getWorldCenter(), true);
+    }
+
+    function anyContact() {
+      return CharacterRig.hasRigGroundContact(state.rig);
+    }
+
+    function motion() {
+      const rig = state.rig;
+      let speed = 0;
+      let spin = 0;
+      for (const body of rig.bodies) {
+        speed += body.getLinearVelocity().length();
+        spin += Math.abs(body.getAngularVelocity());
+      }
+      return { speed: speed / rig.bodies.length, spin: spin / rig.bodies.length };
+    }
+
+    // Put the rig back on its feet. This is the same idea as Worms snapping a
+    // worm to its standing pose after a hit: an articulated rig that has
+    // collapsed into a pile cannot reliably stand itself back up with motors
+    // alone. Translating the pile is not enough — the limbs stay wherever they
+    // fell — so the rig is rebuilt in a clean stance. The corpse path never
+    // calls this: a dead rig stays down.
+    function rightRig() {
+      const originX = state.rig.hull.getPosition().x;
+      placeAt(standableX(originX));
+    }
+
+    // The only thing that makes the rig stand up. Runs every tick; stiffness
+    // only drops while the rig is recovering from a stumble.
+    // Balance torque now lives inside stanceController so every caller gets it.
+    function driveStance(direction) {
+      const rig = state.rig;
+      const settings = rig.settings;
+      rig.walkDirection = direction || 0;
+      CharacterRig.stanceController(
+        rig, heightAt, terrainAngleAt, state.stiffness,
+        3.5, 0.06, 1.5,
+        settings.stepReach ?? 0.12,
+        settings.stepLookahead ?? 0.25,
+        6, 6,
+        settings.swingHeight ?? 0.12,
+        settings.swingDuration ?? 0.2,
+        1,
+        settings.hipHeightBlend ?? 1,
+        settings.upperBodyTorqueScale ?? 1
+      );
+    }
+
+    function beginTumble() {
+      if (state.eliminated || state.mode === DOWN) return;
+      state.mode = TUMBLING;
+      state.stiffness = 0;
+      state.tumbleTime = 0;
+      state.settleTime = 0;
+      state.recovering = false;
+      state.recoverElapsed = 0;
+      state.rig.mode = "limp";
+      state.rig.falling = true;
+      state.rig.stiffness = 0;
     }
 
     function update(dt = 1 / 50, direction = null) {
-      if (state.mode === "active") {
-        state.active.update(dt, direction);
-        state.grounded = state.active.grounded();
+      if (state.eliminated || !state.rig) return;
+      const contacts = state.rig.legs.map(leg => CharacterRig.isGroundContact(leg.foot));
+      state.grounded = contacts.some(Boolean);
+
+      if (state.mode === DOWN) {
+        state.stiffness = 0;
         return;
       }
-      state.ragdollElapsed += dt;
+
+      if (state.mode === TUMBLING) {
+        state.tumbleTime += dt;
+        const { speed, spin } = motion();
+        const settled = anyContact() && speed < TUNING.settleSpeed && spin < TUNING.settleSpin;
+        state.settleTime = settled ? state.settleTime + dt : 0;
+        if (state.settleTime < TUNING.settleContactSeconds &&
+            state.tumbleTime <= TUNING.forcedRecoverSeconds) {
+          state.stiffness = 0;
+          return;
+        }
+      }
+
+      // Rebuild the rig when the rig has been knocked over, then ramp the drive
+      // back in. The rig is rebuilt rather than motor-ed upright: a collapsed
+      // pile with collideConnected:false is physically tangled and cannot get up.
+      // rightRig() replaces state.rig, so everything below must re-read it.
+      if (state.mode === TUMBLING) {
+        state.mode = STANDING;
+        state.recovering = true;
+        state.recoverElapsed = 0;
+        state.stiffness = 0;
+        state.righted = false;
+        rightRig();
+      }
+
+      if (state.recovering) {
+        state.recoverElapsed += dt;
+        state.stiffness = Math.min(1, state.recoverElapsed / TUNING.recoverSeconds);
+        if (state.stiffness >= 1) {
+          state.recovering = false;
+          state.recoverElapsed = 0;
+        }
+      }
+
       const rig = state.rig;
-      const recovery = CharacterRig.updateRigRecovery(rig, dt, heightAt);
-      if (rig.recovering) {
-        const settings = rig.settings;
-        CharacterRig.stanceController(
-          rig, heightAt, terrainAngleAt, recovery.stiffness,
-          3.5, 0.06, 1.5, settings.stepReach, settings.stepLookahead,
-          6, 6, settings.swingHeight, settings.swingDuration,
-          1, settings.hipHeightBlend, settings.upperBodyTorqueScale
+      // A stumble is a temporary reduction in drive, never a one-way door.
+      // This is what stops an always-on ragdoll from locking into "limp".
+      const fall = CharacterRig.updateRigFallState(rig, dt, rig.jumping);
+      if (state.settleGrace > 0) {
+        state.settleGrace = Math.max(0, state.settleGrace - dt);
+        // Only the marginal stumble reasons are suppressed while a fresh rig
+        // settles. A real topple (torso past 60 degrees) still counts, so a bad
+        // spawn cannot silently leave a rig lying on the ground.
+        const marginal = fall.reason === "outside-support" ||
+          fall.reason === "no-foot-contact" || fall.reason === "foot-normal";
+        if (fall.reason && !marginal) {
+          beginTumble();
+          return;
+        }
+      } else if (fall.reason) {
+        beginTumble();
+        return;
+      }
+
+      applyBalance();
+      if (direction) driveStance(direction);
+      else rig.walkDirection = 0;
+    }
+
+    // An explosion. Impulse every piece so the rig tumbles limb-by-limb, then
+    // let it settle and get back up on its own.
+    function applyBlast(origin, strength, radius, directPoint = null) {
+      const rig = state.rig;
+      if (!rig || state.mode === DOWN) return;
+      for (const piece of rig.pieces) {
+        const body = piece.body;
+        const center = body.getWorldCenter();
+        const dx = center.x - origin.x;
+        const dy = center.y - origin.y;
+        const distance = Math.max(0.1, Math.hypot(dx, dy));
+        const falloff = Math.max(0, 1 - distance / radius);
+        if (falloff <= 0) continue;
+        const deltaV = strength * falloff;
+        const mass = body.getMass();
+        body.applyLinearImpulse(
+          Vec2((dx / distance * deltaV) * mass, (dy / distance * deltaV + 0.4 * falloff) * mass),
+          directPoint && body === rig.hull ? directPoint : center,
+          true
         );
       }
-      if (rig.mode === "active" && CharacterRig.rigIsStable(rig)) {
-        state.stableTime += dt;
-        if (state.stableTime >= 0.3) recover(false);
-      } else {
-        state.stableTime = 0;
+      beginTumble();
+    }
+
+    function applyImpulse(impulse) {
+      const rig = state.rig;
+      if (!rig || state.mode === DOWN) return;
+      const hullMass = rig.hull.getMass();
+      for (const body of rig.bodies) {
+        const share = body.getMass() / hullMass;
+        body.applyLinearImpulse(
+          Vec2(impulse.x * share, impulse.y * share),
+          body.getWorldCenter(), true
+        );
       }
-      if (state.ragdollElapsed >= maxRecoverySeconds) recover(true);
+      beginTumble();
+    }
+
+    function setMove(direction) {
+      if (state.eliminated || state.mode !== STANDING) return false;
+      state.rig.walkDirection = Math.max(-1, Math.min(1, Math.sign(direction || 0)));
+      return state.grounded;
+    }
+
+    function jump() {
+      if (state.eliminated || state.mode !== STANDING) return false;
+      if (!CharacterRig.requestJump(state.rig)) return false;
+      state.grounded = false;
+      return true;
+    }
+
+    function kill() {
+      state.eliminated = true;
+      state.mode = DOWN;
+      state.stiffness = 0;
+      if (!state.rig) return;
+      state.rig.mode = "limp";
+      state.rig.falling = true;
+      state.rig.stiffness = 0;
+      // A corpse should not shove the living around. In planck a filter group is
+      // only non-colliding against an *identical* group index, so a corpse needs
+      // its own shared index; the living use -1..-8 and would otherwise still
+      // collide with it. CORPSE_GROUP is also used by the terrain-agnostic
+      // "corpse" set so two corpses do not fight either.
+      for (const body of state.rig.bodies) {
+        for (let fixture = body.getFixtureList(); fixture; fixture = fixture.getNext()) {
+          fixture.setFilterGroupIndex(CORPSE_GROUP);
+        }
+      }
     }
 
     function destroy() {
-      if (state.active) state.active.destroy();
       if (state.rig) for (const body of state.rig.bodies) world.destroyBody(body);
-      state.active = null;
       state.rig = null;
-      state.body = null;
-      state.mode = "eliminated";
+      state.eliminated = true;
+      state.mode = DOWN;
     }
 
-    return Object.assign(state, {
-      enterRagdoll, recover, update, destroy,
-      setMove(direction, dt) {
-        if (state.active) return state.active.setMove(direction, dt);
-        return false;
-      },
-      jump() {
-        return state.active ? state.active.jump() : false;
-      },
-      applyImpulse(impulse) {
-        if (state.active) state.active.applyImpulse(impulse);
-        else if (state.rig) state.rig.hull.applyLinearImpulse(impulse, state.rig.hull.getWorldCenter(), true);
-      },
-      pose() {
-        return state.active ? state.active.pose() : null;
+    // Object.assign would *invoke* the getters below and copy the resulting
+    // value, freezing `body` to the hull that existed at construction. rightRig()
+    // destroys and rebuilds that hull, so every consumer would then read a ghost
+    // body. Define the accessors on the returned object instead of copying them.
+    return Object.defineProperties(state, Object.getOwnPropertyDescriptors({
+      get body() { return state.rig ? state.rig.hull : null; },
+      get hasRig() { return Boolean(state.rig); },
+      update, applyBlast, applyImpulse, setMove, jump, kill, destroy, standableX,
+      get facing() {
+        return state.rig && state.rig.walkDirection
+          ? Math.sign(state.rig.walkDirection)
+          : (team === 0 ? 1 : -1);
       }
-    });
+    }));
   }
 
-  return { create };
+  return { create, TUNING, STANDING, TUMBLING, DOWN };
 });

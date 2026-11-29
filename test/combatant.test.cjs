@@ -61,51 +61,64 @@ function countJoints(world) {
   return count;
 }
 
-test("hit hands the active collider to the articulated ragdoll and preserves momentum", () => {
+test("a combatant is one articulated ragdoll from spawn, with no single-body mode", () => {
   const { world, actor } = makeActor(11);
-  actor.body.setLinearVelocity(Planck.Vec2(1.2, 0));
-  assert.equal(countDynamicBodies(world), 1);
-  assert.equal(actor.enterRagdoll(Planck.Vec2(3, 5)), true);
-  assert.equal(actor.mode, "ragdoll");
-  assert.equal(actor.active, null);
+  assert.ok(actor.rig, "combatant should own a rig at spawn");
   assert.equal(actor.rig.bodies.length, 12);
   assert.equal(countDynamicBodies(world), 12);
   assert.equal(countJoints(world), 11);
-  assert.ok(actor.rig.hull.getLinearVelocity().x > 0);
-  assert.ok(actor.rig.hull.getLinearVelocity().y > 0);
+  assert.equal(actor.mode, "standing");
+  assert.equal(typeof actor.enterRagdoll, "undefined",
+    "the two-mode handoff should be gone");
 });
 
-test("ragdoll timeout restores one active body", () => {
+test("a blast knocks the rig over and it gets itself back up", () => {
   const { world, actor } = makeActor(22);
-  actor.enterRagdoll(Planck.Vec2(7, 9));
-  for (let i = 0; i < 301 && actor.mode === "ragdoll"; i++) {
-    actor.update(1 / 50, null);
-    world.step(1 / 50, 180, 60);
+  for (let i = 0; i < 50; i++) {
+    actor.update(1 / 50, 0);
+    world.step(1 / 50, 60, 20);
   }
-  assert.equal(actor.mode, "active");
-  assert.equal(countDynamicBodies(world), 1);
-  assert.equal(countJoints(world), 0);
-  actor.update(1 / 50, 0);
-  world.step(1 / 50, 8, 3);
-  actor.update(1 / 50, 0);
-  assert.equal(actor.active.grounded(), true);
+  assert.equal(actor.mode, "standing");
+
+  actor.applyBlast(Planck.Vec2(actor.rig.hull.getPosition().x, 0.3), 11, 2.6);
+  assert.equal(actor.mode, "tumbling");
+
+  let recovered = false;
+  for (let i = 0; i < 400; i++) {
+    actor.update(1 / 50, 0);
+    world.step(1 / 50, 60, 20);
+    if (actor.mode === "standing" && !actor.recovering) { recovered = true; break; }
+  }
+  assert.equal(recovered, true, "rig never recovered from the blast");
+  assert.ok(Math.abs(actor.rig.hull.getAngle()) < 0.2,
+    "recovered but not upright: " + (actor.rig.hull.getAngle() * 180 / Math.PI).toFixed(1) + " degrees");
+  // Still exactly one rig, never duplicated or replaced by a single body.
+  assert.equal(actor.rig.bodies.length, 12);
+  assert.equal(countDynamicBodies(world), 12);
 });
 
-test("50 seeded explosion handoffs never leave a combatant stuck in ragdoll mode", () => {
+test("50 seeded explosions all end standing upright", () => {
   const failures = [];
   for (let seed = 1; seed <= 50; seed++) {
     const { world, actor, random } = makeActor(seed);
     for (let i = 0; i < 10; i++) {
       actor.update(1 / 50, 0);
-      world.step(1 / 50, 8, 3);
+      world.step(1 / 50, 60, 20);
     }
-    actor.enterRagdoll(Planck.Vec2((random() - 0.5) * 18, random() * 14));
-    for (let i = 0; i < 310 && actor.mode === "ragdoll"; i++) {
-      actor.update(1 / 50, null);
-      world.step(1 / 50, 180, 60);
+    actor.applyBlast(
+      Planck.Vec2(actor.rig.hull.getPosition().x,
+        actor.rig.hull.getPosition().y - random() * 0.8),
+      6 + random() * 18, 2.6
+    );
+    for (let i = 0; i < 500; i++) {
+      actor.update(1 / 50, 0);
+      world.step(1 / 50, 60, 20);
+      if (actor.mode === "standing" && !actor.recovering) break;
     }
-    if (actor.mode !== "active" || countDynamicBodies(world) !== 1 || countJoints(world) !== 0) {
-      failures.push({ seed, mode: actor.mode, bodies: countDynamicBodies(world), joints: countJoints(world) });
+    const tilt = Math.abs(actor.rig.hull.getAngle());
+    if (actor.mode !== "standing" || actor.recovering || tilt > 0.5 || countDynamicBodies(world) !== 12) {
+      failures.push({ seed, mode: actor.mode, recovering: actor.recovering,
+        tilt: Number((tilt * 180 / Math.PI).toFixed(1)), bodies: countDynamicBodies(world) });
     }
     actor.destroy();
   }

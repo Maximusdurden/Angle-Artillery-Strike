@@ -1,0 +1,150 @@
+"use strict";
+
+// Boots src/main.js inside a VM with a recording 2D context so tests can assert
+// on real game behaviour and on real draw calls without a browser.
+
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const planck = require("planck");
+
+const ROOT = path.resolve(__dirname, "..");
+
+function read(relativePath) {
+  return fs.readFileSync(path.join(ROOT, relativePath), "utf8");
+}
+
+// Records every canvas call in order so a test can assert what the renderer
+// actually drew instead of re-deriving it from source.
+function createRecordingContext() {
+  const calls = [];
+  const strokes = [];
+  const gradient = { addColorStop() {} };
+  const state = {};
+  const recorder = new Proxy(state, {
+    get(target, key) {
+      if (key === "calls") return calls;
+      if (key === "strokes") return strokes;
+      if (key in target) return target[key];
+      return (...args) => {
+        calls.push({ name: String(key), args });
+        // Snapshot the paint state at stroke() time; asserting on the style that
+        // was live when the stroke happened is the only way to tell a limb from
+        // a torso without re-deriving the renderer.
+        if (key === "stroke") {
+          strokes.push({
+            lineWidth: target.lineWidth,
+            strokeStyle: target.strokeStyle,
+            lineCap: target.lineCap
+          });
+        }
+        if (String(key).startsWith("createLinear") || String(key).startsWith("createRadial")) return gradient;
+        if (key === "measureText") return { width: 8 };
+        if (key === "getImageData") return { data: new Uint8ClampedArray(4) };
+        return undefined;
+      };
+    },
+    set(target, key, value) {
+      // Property assignments (lineWidth, strokeStyle, ...) are part of the
+      // drawing contract too, so record them alongside method calls.
+      if (typeof value !== "object" && typeof value !== "function") {
+        calls.push({ name: String(key), args: [value], assignment: true });
+      }
+      target[key] = value;
+      return true;
+    }
+  });
+  return recorder;
+}
+
+function makeElement(id, rect) {
+  return {
+    id,
+    value: id === "angle" ? "45" : id === "power" ? "100" : "",
+    textContent: "",
+    disabled: false,
+    style: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    setPointerCapture() {},
+    releasePointerCapture() {},
+    getBoundingClientRect() {
+      return { width: rect.width, height: rect.height, left: 0, top: 0 };
+    }
+  };
+}
+
+/**
+ * Boots the production scripts and returns handles the tests drive.
+ * @param {{ width?: number, height?: number, pixelRatio?: number, seed?: number }} options
+ */
+function bootGame(options = {}) {
+  const width = options.width ?? 1200;
+  const height = options.height ?? 675;
+  const pixelRatio = options.pixelRatio ?? 1;
+
+  const worlds = [];
+  const P = Object.assign({}, planck);
+  P.World = function (...args) {
+    const world = new planck.World(...args);
+    worlds.push(world);
+    return world;
+  };
+
+  const elements = new Map();
+  const context2d = createRecordingContext();
+  const canvas = makeElement("game", { width, height });
+  canvas.width = 0;
+  canvas.height = 0;
+  canvas.clientWidth = width;
+  canvas.clientHeight = height;
+  canvas.getContext = () => context2d;
+
+  const document = {
+    body: { classList: { toggle() {} } },
+    getElementById(id) {
+      if (id === "game") return canvas;
+      if (!elements.has(id)) elements.set(id, makeElement(id, { width, height }));
+      return elements.get(id);
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector() { return null; }
+  };
+
+  const window = {
+    planck: P,
+    CharacterRig: require(path.join(ROOT, "src/character-rig.js")),
+    ActiveCharacter: require(path.join(ROOT, "src/sim/active-character.js")),
+    Combatant: require(path.join(ROOT, "src/sim/combatant.js")),
+    devicePixelRatio: pixelRatio,
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  const context = vm.createContext({
+    window,
+    document,
+    performance: { now: () => 0 },
+    requestAnimationFrame() {},
+    console,
+    Date,
+    Math,
+    globalThis: undefined
+  });
+
+  vm.runInContext(read("src/terrain.js"), context, { filename: "src/terrain.js" });
+  vm.runInContext(read("src/sim/active-character.js"), context, { filename: "src/sim/active-character.js" });
+  vm.runInContext(read("src/main.js"), context, { filename: "src/main.js" });
+
+  const game = window.__game;
+  if (options.seed !== undefined && game) {
+    game.setSeed(options.seed);
+    game.createWorld();
+  }
+
+  return { game, worlds, canvas, elements, context2d, window, document };
+}
+
+module.exports = { bootGame, createRecordingContext, ROOT };

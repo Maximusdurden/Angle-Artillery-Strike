@@ -224,30 +224,32 @@
     }
   }
 
+  // Every combatant is an articulated ragdoll at all times, so "is it standing"
+  // is a mode check rather than a body-vs-rig branch.
   function updateRigStability() {
     for (const character of characters) {
       if (character.eliminated) continue;
-      if (character.mode === "active") {
-        const velocity = character.body.getLinearVelocity();
-        if (character.active.grounded() && Math.abs(velocity.x) < 0.35 &&
+      character.grounded = character.rig.legs.some(leg => CharacterRig.isGroundContact(leg.foot));
+      if (character.mode === "standing") {
+        const velocity = character.rig.hull.getLinearVelocity();
+        if (character.grounded && Math.abs(velocity.x) < 0.35 &&
             Math.abs(velocity.y) < 0.35) character.stableTime += FIXED_STEP;
         else character.stableTime = 0;
-        character.grounded = character.active.grounded();
       } else {
-        character.grounded = character.rig.legs.some(leg => CharacterRig.isGroundContact(leg.foot));
+        character.stableTime = 0;
       }
     }
   }
 
   // Posture is not a turn requirement: a knocked-down combatant can
-  // still aim and fire. Only locomotion requires a recovered, stable rig.
+  // still aim and fire. Only locomotion requires a standing rig.
   function canAct(character) {
     return Boolean(!pendingTurnChange && character && !character.eliminated);
   }
 
   function canMove(character) {
     return Boolean(canAct(character) && !projectile &&
-      character.mode === "active" && character.stableTime >= 0.08);
+      character.mode === "standing" && character.stableTime >= 0.08);
   }
 
   function createWorld() {
@@ -273,10 +275,10 @@
     const firstOrder = shuffle(firstTeam === 0 ? blueTeam : redTeam, random);
     const secondOrder = shuffle(firstTeam === 0 ? redTeam : blueTeam, random);
     characters = firstOrder.map((character, index) => [character, secondOrder[index]]).flat();
-    // Settle the simple active colliders before the first frame is rendered.
+    // Settle the freshly built rigs before the first frame is rendered.
     for (let step = 0; step < 12; step++) {
-      characters.forEach(character => character.active.update(FIXED_STEP, 0));
-      world.step(FIXED_STEP, 8, 3);
+      characters.forEach(character => character.update(FIXED_STEP, 0));
+      world.step(FIXED_STEP, 60, 20);
       updateRigStability();
     }
     damagePopups = [];
@@ -317,9 +319,9 @@
   }
 
   function isGrounded(character) {
-    return character.mode === "active"
-      ? character.active.grounded()
-      : character.rig.legs.some(leg => CharacterRig.isGroundContact(leg.foot));
+    return character.rig
+      ? character.rig.legs.some(leg => CharacterRig.isGroundContact(leg.foot))
+      : false;
   }
 
   function moveActive() {
@@ -411,25 +413,6 @@
     fireButton.disabled = true;
   }
 
-  function applyBlastToRig(rig, origin, strength, radius, skipBody = null, directBody = null, directPoint = null) {
-    for (const piece of rig.pieces) {
-      const body = piece.body;
-      if (body === skipBody) continue;
-      const center = body.getWorldCenter();
-      const dx = center.x - origin.x;
-      const dy = center.y - origin.y;
-      const distance = Math.max(0.1, Math.hypot(dx, dy));
-      const falloff = Math.max(0, 1 - distance / radius);
-      if (falloff <= 0) continue;
-      const deltaV = strength * falloff;
-      const mass = body.getMass();
-      body.applyLinearImpulse(V(
-        (dx / distance * deltaV) * mass,
-        (dy / distance * deltaV + 0.5 * falloff) * mass
-      ), body === directBody && directPoint ? directPoint : center, true);
-    }
-  }
-
   function explode() {
     if (!projectile) return;
     const currentPosition = projectile.getPosition();
@@ -473,27 +456,21 @@
         });
       }
 
+      // An explosion is an impulse to every piece of the one rig, not a state
+      // change. The rig tumbles, settles, and gets itself back up.
       const knockback = 4.5 * Math.max(0, 1 - distance / 3.3);
       const impactStrength = 11 * Math.max(0, 1 - distance / blastRadius);
       if (isDirectTarget || impactStrength > 3.5) {
-        const length = Math.max(0.1, distance);
-        const deltaV = isDirectTarget ? 12 : 11;
-        const dv = V(
-          dx / length * deltaV * Math.max(0.2, 1 - distance / blastRadius),
-          dy / length * deltaV * Math.max(0.2, 1 - distance / blastRadius) + 0.5
-        );
-        character.enterRagdoll(dv, isDirectTarget ? point : null);
-        if (character.rig) applyBlastToRig(character.rig, point, isDirectTarget ? 11 : 10,
-          blastRadius, null);
+        character.applyBlast(point, isDirectTarget ? 11 : 10, blastRadius,
+          isDirectTarget ? point : null);
       } else if (knockback > 0) {
-        const mass = character.body.getMass();
-        character.applyImpulse(V(dx / Math.max(0.1, distance) * knockback * mass,
-          (dy / Math.max(0.1, distance) * knockback + 0.4) * mass));
+        character.applyImpulse(V(dx / Math.max(0.1, distance) * knockback,
+          dy / Math.max(0.1, distance) * knockback + 0.4));
       }
 
       if (character.health <= 0) {
         character.eliminated = true;
-        character.destroy();
+        character.kill();
       }
     }
 
@@ -596,67 +573,20 @@
     terrainSystem.draw(ctx, (x, y) => worldToScreen(x, y, scale, offsetX));
   }
 
-  function drawActiveCharacter(character, scale, offsetX) {
-    const pose = character.pose();
-    const point = value => worldToScreen(value.x, value.y, scale, offsetX);
-    const segment = (a, b, width) => {
-      const from = point(a), to = point(b);
-      ctx.beginPath();
-      ctx.moveTo(from.x, from.y);
-      ctx.lineTo(to.x, to.y);
-      ctx.lineWidth = Math.max(3, scale * width);
-      ctx.lineCap = "round";
-      ctx.strokeStyle = "#263944";
-      ctx.stroke();
-    };
-    const circle = (value, radius, fill) => {
-      const p = point(value);
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, scale * radius, 0, Math.PI * 2);
-      ctx.fillStyle = fill;
-      ctx.fill();
-      ctx.strokeStyle = "#17232b";
-      ctx.lineWidth = Math.max(1.2, scale * 0.018);
-      ctx.stroke();
-    };
-    segment(pose.leftShoulder, pose.leftHand, 0.105);
-    segment(pose.rightShoulder, pose.rightHand, 0.105);
-    segment(pose.leftShoulder, pose.rightShoulder, 0.09);
-    segment(pose.leftShoulder, pose.leftKnee, 0.12);
-    segment(pose.rightShoulder, pose.rightKnee, 0.12);
-    segment(pose.leftKnee, pose.leftFoot, 0.105);
-    segment(pose.rightKnee, pose.rightFoot, 0.105);
-    const torso = point(pose.torso);
-    ctx.fillStyle = character.color;
-    ctx.strokeStyle = "#17232b";
-    ctx.lineWidth = Math.max(1.2, scale * 0.018);
-    ctx.beginPath();
-    ctx.roundRect(torso.x - scale * 0.17, torso.y - scale * 0.29,
-      scale * 0.34, scale * 0.58, scale * 0.07);
-    ctx.fill(); ctx.stroke();
-    circle(pose.head, 0.135, character.color);
-    const barAnchor = point({ x: pose.x, y: pose.y + 1.18 });
-    const barWidth = scale * 0.72, barHeight = Math.max(3, scale * 0.055);
-    ctx.fillStyle = "#17232b";
-    ctx.fillRect(barAnchor.x - barWidth / 2, barAnchor.y, barWidth, barHeight);
-    ctx.fillStyle = character.team === 0 ? "#58a8ff" : "#ff7770";
-    ctx.fillRect(barAnchor.x - barWidth / 2, barAnchor.y,
-      barWidth * Math.max(0, character.health / character.maxHealth), barHeight);
-  }
-
   function drawCharacter(character, scale, offsetX) {
-    if (character.mode === "active") {
-      drawActiveCharacter(character, scale, offsetX);
-      return;
-    }
     if (!character.rig) return;
     const rig = character.rig;
     const screen = worldToScreen(character.body.getPosition().x, character.body.getPosition().y, scale, offsetX);
 
-    // Render the actual rigid bodies. The old stick-figure renderer only drew
-    // joint-to-joint lines, hiding the rotation and independent motion that make
-    // the articulated ragdoll readable during impacts and recovery.
-    ctx.save();
+    // Stick figure. Each body is drawn as a rounded bone along its own long
+    // axis, with a visible dot at every joint. Drawing the real bodies (rather
+    // than a joint-to-joint skeleton) keeps the ragdoll readable while it
+    // tumbles: you can see each limb rotate and detach independently.
+    const boneWidth = Math.max(2.2, scale * 0.072);
+    const jointRadius = Math.max(1.6, scale * 0.032);
+    const limbColor = character.mode === "down" ? "#5a6470" : "#f2f5f7";
+    const outline = "#17232b";
+
     for (const piece of rig.pieces) {
       const body = piece.body;
       const position = body.getPosition();
@@ -666,36 +596,80 @@
       ctx.save();
       ctx.translate(point.x, point.y);
       ctx.rotate(-angle);
-      ctx.lineWidth = Math.max(1.25, scale * 0.018);
-      ctx.strokeStyle = "#17232b";
-      ctx.fillStyle = piece.name === "head" ? character.color : "#263944";
-      if (piece.name === "torso") ctx.fillStyle = character.color;
 
-      if (piece.circle) {
-        const radius = piece.halfWidth * scale;
+      if (piece.name === "head") {
+        const radius = Math.max(3, piece.halfWidth * scale);
         ctx.beginPath();
         ctx.arc(0, 0, radius, 0, Math.PI * 2);
+        ctx.fillStyle = character.color;
         ctx.fill();
+        ctx.lineWidth = Math.max(1.4, scale * 0.022);
+        ctx.strokeStyle = outline;
         ctx.stroke();
-
-        // A small face marker makes head rotation visible without imposing
-        // a fixed facing direction on the physics body.
-        ctx.fillStyle = "#17232b";
-        ctx.beginPath();
-        ctx.arc(radius * 0.38, -radius * 0.12, Math.max(1.2, radius * 0.11), 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        const halfWidth = piece.halfWidth * scale;
+        // Two eyes so the head reads as a head and its rotation is visible.
+        const eyeOffset = radius * 0.34;
+        const eyeRadius = Math.max(1, radius * 0.16);
+        ctx.fillStyle = outline;
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.arc(side * eyeOffset, -radius * 0.16, eyeRadius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (piece.name === "torso") {
+        // A thick rounded bone reads as a body without hiding the limbs.
         const halfHeight = piece.halfHeight * scale;
-        const radius = Math.min(halfWidth, halfHeight, Math.max(2, scale * 0.035));
+        ctx.lineCap = "round";
+        ctx.lineWidth = Math.max(4, piece.halfWidth * 2 * scale);
+        ctx.strokeStyle = outline;
         ctx.beginPath();
-        ctx.roundRect(-halfWidth, -halfHeight, halfWidth * 2, halfHeight * 2, radius);
-        ctx.fill();
+        ctx.moveTo(0, -halfHeight);
+        ctx.lineTo(0, halfHeight);
+        ctx.stroke();
+        ctx.lineWidth = Math.max(2.6, (piece.halfWidth * 2 - 0.028) * scale);
+        ctx.strokeStyle = character.color;
+        ctx.stroke();
+      } else if (piece.name.endsWith("-foot")) {
+        // Feet are wide along the body's local X axis, not its Y axis, so they
+        // have to be drawn as a flat bone or they collapse into a stub.
+        const halfLength = piece.halfWidth * scale;
+        ctx.lineCap = "round";
+        ctx.lineWidth = boneWidth;
+        ctx.strokeStyle = outline;
+        ctx.beginPath();
+        ctx.moveTo(-halfLength, 0);
+        ctx.lineTo(halfLength, 0);
+        ctx.stroke();
+        ctx.lineWidth = Math.max(1.6, boneWidth - Math.max(1.4, scale * 0.028));
+        ctx.strokeStyle = limbColor;
+        ctx.stroke();
+      } else {
+        // Arms and legs are long thin bodies, so a bone along the body's local Y
+        // axis is the right read.
+        const halfHeight = piece.halfHeight * scale;
+        ctx.lineCap = "round";
+        ctx.lineWidth = boneWidth;
+        ctx.strokeStyle = outline;
+        ctx.beginPath();
+        ctx.moveTo(0, -halfHeight);
+        ctx.lineTo(0, halfHeight);
+        ctx.stroke();
+        ctx.lineWidth = Math.max(1.6, boneWidth - Math.max(1.4, scale * 0.028));
+        ctx.strokeStyle = limbColor;
         ctx.stroke();
       }
       ctx.restore();
+
+      // Joint dot, drawn in world space so it sits exactly at the pivot.
+      if (piece.name !== "head") {
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, jointRadius, 0, Math.PI * 2);
+        ctx.fillStyle = character.color;
+        ctx.fill();
+        ctx.lineWidth = Math.max(1, scale * 0.014);
+        ctx.strokeStyle = outline;
+        ctx.stroke();
+      }
     }
-    ctx.restore();
 
     const barWidth = scale * 0.72;
     const barHeight = Math.max(3, scale * 0.055);
@@ -929,10 +903,8 @@
       turnTransitionElapsed += FIXED_STEP;
       const allSlow = characters.every(character => {
         if (character.eliminated) return true;
-        if (character.mode === "active") {
-          return character.body.getLinearVelocity().length() < 1;
-        }
         const rig = character.rig;
+        if (!rig) return true;
         const averageSpeed = rig.bodies.reduce(
           (sum, body) => sum + body.getLinearVelocity().length(), 0
         ) / rig.bodies.length;
@@ -1092,6 +1064,8 @@
     get activeCharacter() { return activeCharacter(); },
     heightAt, hasGround, terrainAngleAt, fire, explode, checkBoundaries, createWorld, rebuildTerrain,
     tick(count = 1) { for (let i = 0; i < count; i++) fixedStep(); },
+    // Tests drive the same render path the animation loop uses.
+    render() { render(); },
     // fire() reads the aim from the DOM controls, so tests must set them the
     // same way a player does rather than writing character.aimAngle.
     setAim(angleDegrees, power) {

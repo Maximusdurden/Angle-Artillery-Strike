@@ -9,7 +9,7 @@ const Vec2 = planck.Vec2;
 const {
   createStanceRig, isGroundContact, footContactNormals, rigSupportBounds,
   updateRigFallState, hasRigGroundContact, rigIsStable, recoveryAssistForce,
-  updateRigRecovery, legIK, wrapAngle, driveJoint, getRigCenterOfMassX,
+  legIK, wrapAngle, driveJoint, getRigCenterOfMassX,
   stanceController
 } = require("../src/character-rig.js").create(planck);
 const FIXED_DT = 1 / 50;
@@ -795,4 +795,4 @@ function runSlopeCase(degrees, seed = 12345, duration = 3, roughness = 0) {
   };
 }
 
-module.exports = { runSlopeCase, runStanceCase, runPostureCase, runSwingTargetCase, runRigSymmetryCase, seededRandom, walkerController, stanceController, postureController, createWalker, createStanceRig, getRigCenterOfMassX, updateRigFallState, updateRigRecovery, rigIsStable, recoveryAssistForce, hasRigGroundContact, footContactNormals, legIK, driveJoint };
+module.exports = { runSlopeCase, runStanceCase, runPostureCase, runSwingTargetCase, runRigSymmetryCase, seededRandom, walkerController, stanceController, postureController, createWalker, createStanceRig, getRigCenterOfMassX, updateRigFallState, rigIsStable, recoveryAssistForce, hasRigGroundContact, footContactNormals, legIK, driveJoint };

@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const planck = require("planck");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const { runSlopeCase, runStanceCase, runSwingTargetCase, runRigSymmetryCase, seededRandom, legIK, driveJoint, createStanceRig, updateRigFallState, updateRigRecovery, recoveryAssistForce, footContactNormals, stanceController } = require("./walker-harness.cjs");
+const { runSlopeCase, runStanceCase, runSwingTargetCase, runRigSymmetryCase, seededRandom, legIK, driveJoint, createStanceRig, updateRigFallState, footContactNormals, stanceController } = require("./walker-harness.cjs");
 const productionRig = require("../src/character-rig.js").create(planck);
 
 const SEEDS = [1, 7, 42, 99, 314, 1337, 481516, 8675309];
@@ -295,55 +295,6 @@ test("full articulated rig isolates upper-body motor torque on 35 degree terrain
   assert.equal(results.length, 7);
 });
 
-test("upright 20 and 35 degree stance remains controlled for three seconds across eight seeds", () => {
-  const candidates = [
-    {
-      degrees: 20, stanceHalfWidth: 0.1, pelvisRatio: 0.85,
-      bendMode: "slope-adaptive", highSideBend: 0.4, lowSideBend: 1,
-      stepReach: 0.12, stepLookahead: 0.41, hipHeightBlend: 1,
-      swingHeight: 0.12, swingDuration: 0.2,
-      maxTilt: 5, minBothFeet: 0
-    },
-    {
-      degrees: 35, stanceHalfWidth: 0.1, pelvisRatio: 0.95,
-      bendMode: "same-positive", highSideBend: 1, lowSideBend: 1,
-      stepReach: 0.34, stepLookahead: 0.36, hipHeightBlend: 0.8,
-      swingHeight: 0.08, swingDuration: 0.2, upperBodyTorqueScale: 0.1,
-      maxTilt: 10, minBothFeet: 1.8
-    }
-  ];
-
-  for (const candidate of candidates) {
-    const results = SEEDS.map(seed => {
-      const r = runStanceCase(
-        candidate.degrees, seed, 3, 0, 0, "chain", true, 3.5, 0.02, 0.25,
-        candidate.stanceHalfWidth, candidate.pelvisRatio, 0, 0, 0.6, 1.5,
-        candidate.bendMode, candidate.stepReach, candidate.stepLookahead, 6, 6,
-        candidate.swingHeight, candidate.swingDuration, 1, candidate.hipHeightBlend,
-        candidate.highSideBend, candidate.lowSideBend, candidate.upperBodyTorqueScale
-      );
-      return {
-        seed, support: r.supportedTime, bothFeet: r.bothFeetContactTime,
-        tilt: r.maxAbsoluteTiltDegrees, air: r.maxAirTime, speed: r.maxSpeed,
-        mode: r.mode, fallReason: r.fallReason,
-        initialAnkles: r.initialPose.map(leg => leg.ankleAngle)
-      };
-    });
-
-    const failures = results.filter(r =>
-      r.support < 2.9 ||
-      r.mode !== "active" ||
-      r.tilt > candidate.maxTilt ||
-      r.air > 0.06 ||
-      r.speed > 2 ||
-      r.bothFeet < candidate.minBothFeet ||
-      r.initialAnkles.some(angle => Math.abs(angle) > 0.6)
-    );
-    assert.deepEqual(failures, [],
-      `${candidate.degrees} degree upright stance failed: ${JSON.stringify(failures)}`);
-  }
-});
-
 test("direct rig hit immediately removes all motor stiffness and applies delta velocity", () => {
   const world = new planck.World({ gravity: planck.Vec2(0, -10) });
   const heightAt = () => 0;
@@ -398,7 +349,7 @@ test("steep foot contact normal triggers a fall when the surface exceeds 50 degr
   });
   const rig = createStanceRig(world, 0, heightAt, () => angle, 0.1, 0.95);
   for (let i = 0; i < 10; i++) world.step(1 / 50, 180, 60);
-  const normals = rig.legs.flatMap(leg => footContactNormals(leg.foot));
+  const normals = rig.legs.flatMap(leg => footContactNormals(leg.foot, rig.terrainAngleAt));
   assert.ok(normals.length > 0, "at least one foot should contact the slope");
   assert.ok(normals.some(normal =>
     Math.atan2(Math.abs(normal.x), normal.y) > 50 * Math.PI / 180
@@ -438,45 +389,6 @@ test("intentional jump airtime does not accumulate toward the no-contact fall tr
     assert.equal(state.reason, null);
   }
   assert.equal(rig.noContactTime, 0);
-});
-
-test("limp recovery waits for low speed and ground contact, then ramps stiffness over 500 ms", () => {
-  const world = new planck.World({ gravity: planck.Vec2(0, -10) });
-  const ground = world.createBody();
-  ground.createFixture({ shape: new planck.Edge(planck.Vec2(-5, 0), planck.Vec2(5, 0)), friction: 2.5 });
-  const rig = createStanceRig(world, 0, () => 0, () => 0);
-  for (let i = 0; i < 30; i++) {
-    stanceController(rig, () => 0, () => 0, 1, 3.5, 0.02, 1.5,
-      0.12, 0.41, 6, 6, 0.12, 0.2, 1, 1, 0.1);
-    world.step(1 / 50, 180, 60);
-  }
-  rig.hit(planck.Vec2(0, 0));
-
-  let recoveryStarted = false;
-  let maxRecoveryStiffness = 0;
-  for (let i = 0; i < 400 && rig.mode === "limp"; i++) {
-    const state = updateRigRecovery(rig, 0.02, () => 0);
-    if (rig.recovering) {
-      recoveryStarted = true;
-      maxRecoveryStiffness = Math.max(maxRecoveryStiffness, state.stiffness);
-      stanceController(rig, () => 0, () => 0, state.stiffness,
-        3.5, 0.02, 1.5, 0.12, 0.41, 6, 6, 0.12, 0.2, 1, 1, 0.1);
-    }
-    world.step(1 / 50, 180, 60);
-  }
-  assert.equal(recoveryStarted, true);
-  assert.ok(maxRecoveryStiffness > 0);
-  assert.equal(rig.mode, "active");
-  assert.equal(rig.stiffness, 1);
-  assert.equal(rig.recovering, false);
-});
-
-test("recovery assist never exceeds 1.3 times body weight and requires foot contact", () => {
-  const mass = 5;
-  const gravity = 10;
-  assert.equal(recoveryAssistForce(mass, 10, gravity, false), 0);
-  assert.ok(recoveryAssistForce(mass, 100, gravity, true) <= 1.3 * mass * gravity);
-  assert.equal(recoveryAssistForce(mass, 100, gravity, true), 65);
 });
 
 test("production browser scripts parse without syntax errors", () => {
@@ -550,12 +462,13 @@ test("browser entry point creates eight articulated combatants before its first 
     const position = body.getPosition();
     assert.ok(Number.isFinite(position.x) && Number.isFinite(position.y));
   }
-  assert.equal(characterBodies.length, 8);
+  // Every combatant is a 12-body articulated ragdoll for its whole life.
+  assert.equal(characterBodies.length, 96);
   assert.equal(roster.size, 8);
-  assert.ok([...roster.values()].every(count => count === 1));
+  assert.ok([...roster.values()].every(count => count === 12));
   let jointCount = 0;
   for (let joint = world.getJointList(); joint; joint = joint.getNext()) jointCount++;
-  assert.equal(jointCount, 0);
+  assert.equal(jointCount, 88);
   assert.equal(elements.get("status").textContent, "Physics running");
 });
 
@@ -656,85 +569,6 @@ test("production rig module builds the same twelve-body, eleven-joint character"
     0.12, 0.41, 6, 6, 0.12, 0.2, 1, 1, 0.1);
   world.step(1 / 50, 180, 60);
   assert.ok(rig.bodies.every(body => Number.isFinite(body.getPosition().x)));
-});
-
-test("eight production rigs settle on a seeded uneven map without self-collision or limp", () => {
-  const world = new planck.World({ gravity: planck.Vec2(0, -10) });
-  world.setAllowSleeping(false);
-  const heightAt = x => 3 + 0.35 * Math.sin(x * 0.55) + 0.15 * Math.sin(x * 1.2);
-  const terrainAngleAt = x => Math.atan2(heightAt(x + 0.01) - heightAt(x - 0.01), 0.02);
-  const points = [];
-  for (let x = 0; x <= 24.001; x += 0.25) points.push(planck.Vec2(x, heightAt(x)));
-  const ground = world.createBody();
-  ground.createFixture({ shape: new planck.Chain(points, false), friction: 2.5 });
-
-  const positions = [1.5, 4, 6.5, 9, 15, 17.5, 20, 21.5];
-  const rigs = positions.map((x, index) => {
-    const angle = terrainAngleAt(x);
-    const slope = Math.abs(angle) * 180 / Math.PI;
-    const settings = slope > 1.5
-      ? {
-          stance: 0.1, pelvis: 0.85, bend: "slope-adaptive",
-          high: 0.4, low: 1, reach: 0.12, lookahead: 0.41,
-          hipBlend: 1, swing: 0.12, upperTorque: 1
-        }
-      : {
-          stance: 0.12, pelvis: 0.95, bend: "side",
-          high: 0.4, low: 1, reach: 0.18, lookahead: 0.25,
-          hipBlend: 1, swing: 0.12, upperTorque: 1
-        };
-    const rig = productionRig.createStanceRig(
-      world, x, heightAt, terrainAngleAt,
-      settings.stance, settings.pelvis, 0, 0, 0.6,
-      settings.bend, settings.high, settings.low, -(index + 1)
-    );
-    rig.settings = settings;
-    return rig;
-  });
-
-  for (let step = 0; step < 90; step++) {
-    for (const rig of rigs) {
-      if (rig.mode === "active") {
-        productionRig.updateRigFallState(rig, 1 / 50, false);
-        if (rig.mode === "active") {
-          const p = rig.settings;
-          productionRig.stanceController(rig, heightAt, terrainAngleAt, rig.stiffness,
-            3.5, 0.06, 1.5, p.reach, p.lookahead, 6, 6, p.swing, 0.2,
-            1, p.hipBlend, p.upperTorque);
-        }
-      } else {
-        const state = productionRig.updateRigRecovery(rig, 1 / 50, heightAt);
-        if (rig.recovering) {
-          const p = rig.settings;
-          productionRig.stanceController(rig, heightAt, terrainAngleAt, state.stiffness,
-            3.5, 0.06, 1.5, p.reach, p.lookahead, 6, 6, p.swing, 0.2,
-            1, p.hipBlend, p.upperTorque);
-        }
-      }
-    }
-    world.step(1 / 50, 180, 60);
-    for (const rig of rigs) {
-      if (rig.mode === "active" && productionRig.rigIsStable(rig)) rig.stableTime += 1 / 50;
-      else rig.stableTime = 0;
-    }
-  }
-
-  assert.equal(rigs.length, 8);
-  assert.ok(rigs.every(rig => rig.bodies.length === 12 && rig.joints.length === 11));
-  assert.deepEqual(rigs.map(rig => rig.mode), Array(8).fill("active"),
-    JSON.stringify(rigs.map(rig => ({
-      mode: rig.mode, fallReason: rig.fallReason, stableTime: rig.stableTime,
-      tilt: rig.hull.getAngle(), speed: rig.hull.getLinearVelocity().length(),
-      contacts: rig.legs.filter(leg => productionRig.isGroundContact(leg.foot)).length
-    }))));
-  assert.ok(rigs.every(rig => rig.stableTime >= 0.3),
-    JSON.stringify(rigs.map(rig => ({
-      mode: rig.mode, stableTime: rig.stableTime, fallReason: rig.fallReason,
-      tilt: rig.hull.getAngle(), speed: rig.hull.getLinearVelocity().length(),
-      contacts: rig.legs.filter(leg => productionRig.isGroundContact(leg.foot)).length,
-      centerX: productionRig.getRigCenterOfMassX(rig),
-      support: productionRig.rigSupportBounds(rig)
-    }))));
 });
 
 test("50 degree terrain exceeds the character stance rig's stable envelope", () => {

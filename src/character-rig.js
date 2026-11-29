@@ -29,6 +29,14 @@ const LOWER_HALF_WIDTH = 0.06;
 const FOOT_HALF_LENGTH = 0.09;
 const FOOT_HALF_HEIGHT = 0.03;
 
+// Ground steeper than the ankle limit cannot be laid flat on, so standing on it
+// is legal terrain rather than a fallen foot. The ankle joint limit is 0.6 rad.
+const STEEP_SLOPE_LIMIT = 34 * Math.PI / 180;
+// How far a foot's support normal may disagree with the local terrain slope
+// before the contact is treated as the foot wedged on an edge rather than
+// resting on the surface.
+const SUPPORT_NORMAL_TOLERANCE = 20 * Math.PI / 180;
+
 // Takeoff impulse applied to every rig body during a jump extension, and
 // the floor on swing-foot stride. Both were previously read from optional
 // walker properties that nothing ever set.
@@ -300,6 +308,9 @@ function lowestGround(walker, heightAt, xs) {
     stanceTargets: [stanceCenterX - stanceHalfWidth, stanceCenterX + stanceHalfWidth],
     stanceHalfWidth,
     pelvisRatio,
+    // Fall detection compares each foot's support normal against the local
+    // terrain slope, so the rig carries the slope function it was built with.
+    terrainAngleAt,
     terrainTiltBlend,
     stanceCenterBlend,
     mode: "active",
@@ -362,8 +373,15 @@ function lowestGround(walker, heightAt, xs) {
   return false;
 }
 
-function footContactNormals(foot) {
+function footContactNormals(foot, terrainAngleAt) {
   const normals = [];
+  const center = foot.getWorldCenter();
+  const footAngle = foot.getAngle();
+  // Half the foot's vertical extent, so a contact on the sole still counts.
+  const downwardReach =
+    Math.abs(Math.sin(footAngle)) * FOOT_HALF_LENGTH +
+    Math.abs(Math.cos(footAngle)) * FOOT_HALF_HEIGHT;
+  const slope = terrainAngleAt ? Math.abs(terrainAngleAt(foot.getPosition().x)) : 0;
   for (let edge = foot.getContactList(); edge; edge = edge.next) {
     const contact = edge.contact;
     if (!contact.isTouching()) continue;
@@ -376,8 +394,38 @@ function footContactNormals(foot) {
     if (!other.isStatic()) continue;
     const manifold = contact.getWorldManifold(null);
     if (!manifold?.normal) continue;
+
+    // Only contacts at or below the top of the foot can be carrying it. A foot
+    // jammed against the vertical wall of a fresh crater, or caught under an
+    // overhang, touches on its toe or its upper surface; those are collisions,
+    // not the ground the worm stands on. manifold.pointCount, not points.length,
+    // is authoritative: the unused slot is left at (0, 0), which would otherwise
+    // always satisfy a "below the foot" test.
+    const count = manifold.pointCount ?? (manifold.points || []).length;
+    const points = manifold.points || [];
+    let supported = count === 0;
+    for (let i = 0; i < count && i < points.length; i++) {
+      const point = points[i];
+      const y = point ? (point.y ?? point.getY?.()) : undefined;
+      if (typeof y === "number" && y <= center.y + downwardReach) { supported = true; break; }
+    }
+    if (!supported) continue;
+
     const sign = bodyA === foot ? -1 : 1;
-    normals.push(Vec2(manifold.normal.x * sign, manifold.normal.y * sign));
+    const nx = manifold.normal.x * sign;
+    const ny = manifold.normal.y * sign;
+    if (ny <= 0) continue;
+
+    // A real support normal is perpendicular to the surface under the foot, so it
+    // should agree with the terrain slope. A normal that disagrees with the
+    // terrain by a wide margin is the foot wedged on an edge or a wall, which is
+    // a collision rather than a badly-placed foothold. Comparing against the
+    // slope rather than a fixed vertical limit is what lets a worm stand legally
+    // on a steep hillside while still catching a foot caught on a crater lip.
+    const normalAngle = Math.atan2(Math.abs(nx), ny);
+    if (Math.abs(normalAngle - slope) > SUPPORT_NORMAL_TOLERANCE) continue;
+
+    normals.push(Vec2(nx, ny));
   }
   return normals;
 }
@@ -415,11 +463,12 @@ function updateRigFallState(walker, deltaTime = FIXED_DT, jumping = false) {
     return { mode: walker.mode, stiffness: walker.stiffness, reason: walker.fallReason };
   }
 
-  const normals = walker.legs.flatMap(leg => footContactNormals(leg.foot));
+  const normals = walker.legs.flatMap(leg =>
+    footContactNormals(leg.foot, walker.terrainAngleAt));
   const badContact = normals.some(normal => {
-    // Only upward-facing normals represent a foot supporting the character.
-    // Toe/heel side contacts against terrain edges are not support normals.
-    if (normal.y <= 0.2) return false;
+    // footContactNormals has already agreed each contact with the local terrain,
+    // so what is left is a genuine foothold. It is still a fall if the surface is
+    // too steep for the ankle to lie flat on.
     const angleFromVertical = Math.atan2(Math.abs(normal.x), normal.y);
     return angleFromVertical > 50 * Math.PI / 180;
   });
@@ -496,91 +545,6 @@ function recoveryAssistForce(mass, heightError, gravity = GRAVITY, hasFootContac
   return Math.max(0, Math.min(1.3 * mass * gravity, heightError * mass * 8));
 }
 
-function updateRigRecovery(walker, deltaTime = FIXED_DT, heightAt = () => 0) {
-  if (walker.mode !== "limp") {
-    return { mode: walker.mode, recovering: false, stiffness: walker.stiffness, stable: rigIsStable(walker) };
-  }
-
-  if (!walker.recovering) {
-    const averageSpeed = walker.bodies.reduce(
-      (sum, body) => sum + body.getLinearVelocity().length(), 0
-    ) / walker.bodies.length;
-    const grounded = hasRigGroundContact(walker);
-    // A ragdoll can keep jittering against uneven terrain forever. Track
-    // grounded time separately so contact jitter cannot permanently prevent
-    // the get-up controller from engaging.
-    walker.recoveryGroundTime = grounded
-      ? walker.recoveryGroundTime + deltaTime
-      : 0;
-    walker.recoverySettleTime = averageSpeed < 1.5 && grounded
-      ? walker.recoverySettleTime + deltaTime
-      : 0;
-    const settledEnough = walker.recoverySettleTime >= 0.18;
-    const groundedTimeout = walker.recoveryGroundTime >= 0.75;
-    if (settledEnough || groundedTimeout) {
-      walker.recovering = true;
-      walker.recoveryElapsed = 0;
-      walker.recoveryStableTime = 0;
-      // Rebuild the get-up stance around where the feet actually landed.
-      walker.stanceTargets = walker.legs.map(leg => leg.foot.getPosition().x);
-      walker.swingIndex = null;
-      walker.swingTime = 0;
-      walker.swingAirborne = false;
-    }
-    return {
-      mode: walker.mode, recovering: walker.recovering,
-      stiffness: walker.stiffness, stable: false
-    };
-  }
-
-  walker.recoveryElapsed += deltaTime;
-  walker.stiffness = Math.min(1, walker.recoveryElapsed / 0.5);
-  const stable = rigIsStable(walker);
-  walker.recoveryStableTime = stable ? walker.recoveryStableTime + deltaTime : 0;
-  if (walker.recoveryStableTime >= 0.3) {
-    walker.mode = "active";
-    walker.stiffness = 1;
-    walker.recovering = false;
-    walker.falling = false;
-    walker.fallReason = null;
-    walker.noContactTime = 0;
-    walker.outsideSupportTime = 0;
-    walker.recoveryGroundTime = 0;
-    walker.recoverySettleTime = 0;
-  } else if (walker.recoveryElapsed > 0.15 && !stable) {
-    // A limp rig cannot get up by asking the normal walking IK to solve a
-    // sideways or inverted pelvis. Give the torso a bounded physical righting
-    // torque first; joint motors then bring the limbs back under it.
-    const angleError = wrapAngle(walker.hull.getAngle());
-    const angularVelocity = walker.hull.getAngularVelocity();
-    const mass = walker.hull.getMass();
-    const maxTorque = mass * GRAVITY * 0.85;
-    const requestedTorque = (-angleError * 7 - angularVelocity * 2.2) * mass;
-    const rightingTorque = Math.max(-maxTorque, Math.min(maxTorque, requestedTorque));
-    walker.hull.applyTorque(rightingTorque, true);
-
-    // Use any terrain contact as a brace, not only a foot contact. A character
-    // lying on its torso/head otherwise never receives the lift needed to
-    // bring its pelvis clear of the ground.
-    if (hasRigGroundContact(walker)) {
-      const stanceX = walker.stanceTargets?.length
-        ? walker.stanceTargets
-        : walker.legs.map(leg => leg.foot.getPosition().x);
-      const lowest = lowestGround(walker, heightAt, stanceX);
-      if (lowest !== null) {
-        const targetY = lowest +
-          FOOT_HALF_HEIGHT * 2 + walker.pelvisRatio * (UPPER_LENGTH + LOWER_LENGTH) - HIP_Y;
-        const heightError = targetY - walker.hull.getPosition().y;
-        const force = recoveryAssistForce(mass, heightError, GRAVITY, true);
-        if (force > 0.05) walker.hull.applyForceToCenter(Vec2(0, force), true);
-      }
-    }
-  }
-  return {
-    mode: walker.mode, recovering: walker.recovering,
-    stiffness: walker.stiffness, stable
-  };
-}
 
     function legIK(hip, foot, upperLength, lowerLength, bend = 1) {
   const dx = foot.x - hip.x;
@@ -770,16 +734,21 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
         });
         const minFootX = Math.min(...bounds.map(bound => bound.min));
         const maxFootX = Math.max(...bounds.map(bound => bound.max));
+        // An idle balancing step must move BOTH targets together. Moving only
+        // one foot leaves the stance wider than stanceHalfWidth and the rig
+        // tips over on the uneven legs it just created.
         if (predictedCenterX < minFootX - 0.04) {
           walker.swingIndex = 0;
           walker.swingTime = 0;
           walker.swingAirborne = false;
-            walker.stanceTargets[0] = predictedCenterX - stepReach;
+          walker.stanceTargets[0] = predictedCenterX - halfStance;
+          walker.stanceTargets[1] = predictedCenterX + halfStance;
         } else if (predictedCenterX > maxFootX + 0.04) {
           walker.swingIndex = 1;
           walker.swingTime = 0;
           walker.swingAirborne = false;
-            walker.stanceTargets[1] = predictedCenterX + stepReach;
+          walker.stanceTargets[0] = predictedCenterX - halfStance;
+          walker.stanceTargets[1] = predictedCenterX + halfStance;
         }
       }
     }
@@ -904,7 +873,6 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
       stanceController,
       requestJump,
       updateRigFallState,
-      updateRigRecovery,
       rigIsStable,
       recoveryAssistForce,
       hasRigGroundContact,
