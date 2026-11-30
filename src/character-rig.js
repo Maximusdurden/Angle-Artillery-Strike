@@ -42,6 +42,11 @@ const SUPPORT_NORMAL_TOLERANCE = 20 * Math.PI / 180;
 // walker properties that nothing ever set.
 const JUMP_LAUNCH_DELTA_V = 2.4;
 const MINIMUM_WALKING_STRIDE = 0.22;
+// A swing advances the stance by one stride, so the gait cannot sustain more
+// than stride / swingDuration. Walking is capped below that so the feet always
+// keep up with the hull; at the full ceiling the hull slides out from under
+// the feet and the step count collapses from ~23 to 2.
+const GAIT_SPEED_SAFETY = 0.6;
 
 // A column carved through to the world floor reports a sentinel height, so
 // the rig must ask whether ground exists before using a sample. Holes are
@@ -701,22 +706,51 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
   }
 
   const walkDirection = Math.sign(walker.walkDirection || 0);
-  if (walkDirection && contacts.some(Boolean) && walker.jumpPhase === "idle") {
+  // Feet become sensors while walking so they cannot anchor the hull. They
+  // still report contacts, which is all the gait needs to sequence steps.
+  const feetAreSensors = walkDirection !== 0;
+  for (const leg of legs) {
+    const fixture = leg.foot.getFixtureList();
+    if (fixture.isSensor() !== feetAreSensors) fixture.setSensor(feetAreSensors);
+  }
+  // Walking is driven kinematically. A force-driven hull cannot walk: the
+  // planted foot has friction 0.9 and the leg motors are velocity servos, so
+  // the stance leg brakes the hull as hard as the walk force pushes it. The
+  // measured ceiling for any force or velocity servo was ~0.2 u/s against a
+  // 3.4 u/s target. Instead the hull is translated directly and the legs are
+  // posed to follow it, which is also how the original game reads on screen.
+  const walkingNow = walkDirection !== 0 && walker.jumpPhase === "idle";
+  // The hull is held upright while walking. Translating it directly leaves
+  // nothing to resist the reaction torque from the swinging legs, so the torso
+  // rotated steadily to ~1.1 rad and tripped the torso-tilt fall check. The
+  // legs still drive to their IK targets, which is what keeps the pose; only
+  // the hull's rotation is pinned.
+  if (hull.isFixedRotation() !== walkingNow) hull.setFixedRotation(walkingNow);
+  if (walkingNow) {
     const terrainAngle = terrainAngleAt(hull.getPosition().x);
     const tangent = Vec2(Math.cos(terrainAngle), Math.sin(terrainAngle));
-    const velocity = hull.getLinearVelocity();
-    const tangentSpeed = velocity.x * tangent.x + velocity.y * tangent.y;
-    const targetSpeed = walkDirection * (walker.walkSpeed || 3.4);
-    const desiredForce = (targetSpeed - tangentSpeed) * hull.getMass() * 4;
-    const maxForce = hull.getMass() * GRAVITY * 0.3;
-    const force = Math.max(-maxForce, Math.min(maxForce, desiredForce));
-    hull.applyForceToCenter(Vec2(tangent.x * force, tangent.y * force), true);
+    // The hull cannot outrun the legs. Each swing advances the stance by one
+    // stride, so the gait tops out near stride / swingDuration; commanding more
+    // than that just slides the hull out from under the feet, which showed up
+    // as 2-3 swings instead of 23. Cap the commanded speed at a fraction of
+    // that ceiling so the feet always keep up.
+    const gaitCeiling = GAIT_SPEED_SAFETY * MINIMUM_WALKING_STRIDE / swingDuration;
+    const speed = walkDirection * Math.min(walker.walkSpeed || 3.4, gaitCeiling);
+    // Set the velocity rather than teleporting the hull: fall detection and
+    // the stance controller both read getLinearVelocity(), and a teleport
+    // leaves it at zero, which reads as a rig that is not moving.
+    hull.setLinearVelocity(Vec2(tangent.x * speed, tangent.y * speed));
   }
 
   if (walker.swingIndex !== undefined && walker.swingIndex !== null) {
     walker.swingTime = (walker.swingTime || 0) + FIXED_DT;
     if (!contacts[walker.swingIndex]) walker.swingAirborne = true;
-    if (walker.swingAirborne && contacts[walker.swingIndex] && walker.swingTime > 0.1) {
+    // A swing must always be able to finish. If the foot never registers a
+    // contact the swing used to hang forever, and because the lift is
+    // sin(progress * PI) with progress clamped at 1, the foot was then held at
+    // zero lift and could never touch down. The timeout breaks that deadlock.
+    const swingExpired = walker.swingTime > swingDuration * 3;
+    if ((walker.swingAirborne && contacts[walker.swingIndex] && walker.swingTime > 0.1) || swingExpired) {
       walker.swingIndex = null;
       walker.swingTime = 0;
       walker.swingAirborne = false;
@@ -731,7 +765,11 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
         const velocity = hull.getLinearVelocity();
         const tangentSpeed = Math.abs(velocity.x * Math.cos(tangent) + velocity.y * Math.sin(tangent));
         const speedRatio = Math.max(0, Math.min(1, tangentSpeed / (walker.walkSpeed || 3.4)));
-        const stride = Math.max(stepReach, MINIMUM_WALKING_STRIDE) * speedRatio;
+        // Stride must not scale to zero with speed. Scaling it by the current
+        // speed made the gait self-locking: a stopped rig placed its next foot
+        // exactly where it already stood, so it could never start moving again.
+        const stride = MINIMUM_WALKING_STRIDE +
+          (Math.max(stepReach, MINIMUM_WALKING_STRIDE) - MINIMUM_WALKING_STRIDE) * speedRatio;
         walker.swingIndex = swingIndex;
         walker.swingTime = 0;
         walker.swingAirborne = false;
@@ -862,6 +900,9 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
     }
     hipTargets.push(hipTarget);
     kneeTargets.push(kneeTarget);
+    // While walking the hull is translated directly, so the legs must keep
+    // driving to their IK targets or the pose collapses. They are what holds
+    // the figure together against the hull's fixed rotation.
     driveJoint(leg.hip, hipTarget, 13, 4, hipTorque, legStiffness);
     driveJoint(leg.knee, kneeTarget, 15, 5, kneeTorque, legStiffness);
 
