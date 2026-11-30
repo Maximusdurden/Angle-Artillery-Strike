@@ -546,7 +546,9 @@ test("a commanded speed above the gait ceiling is capped instead of sliding", ()
 // A swing that never registers a foot contact used to hang forever, and because
 // the lift is sin(progress * PI) with progress clamped at 1, the foot was then
 // held at zero lift and could never touch down. The timeout is what breaks it.
-test("a swing always terminates even when the foot never reports a contact", () => {
+// This exercises the timeout branch directly: a swing is aged past the limit
+// while still airborne, and one controller tick must clear it.
+test("a swing that overruns its duration is cleared by the timeout", () => {
   const world = new planck.World({ gravity: planck.Vec2(0, -10) });
   const ground = world.createBody();
   ground.createFixture({ shape: new planck.Edge(planck.Vec2(-40, 0), planck.Vec2(40, 0)), friction: 2.5 });
@@ -560,19 +562,27 @@ test("a swing always terminates even when the foot never reports a contact", () 
     control();
     world.step(1 / 50, 180, 60);
   }
-  rig.walkDirection = -1;
-  let longestSwing = 0;
-  for (let i = 0; i < 300; i++) {
-    productionRig.updateRigFallState(rig, 1 / 50, rig.jumping);
-    if (rig.mode === "active") control();
-    if (rig.swingIndex !== null && rig.swingIndex !== undefined) {
-      longestSwing = Math.max(longestSwing, rig.swingTime || 0);
-    }
-    world.step(1 / 50, 180, 60);
+  // A swing that has been airborne for longer than 3x swingDuration (0.6 s).
+  // The rig is lifted clear of the ground first so no foot reports a contact:
+  // otherwise the ordinary "airborne and touching down" path clears the swing
+  // and the timeout is never reached. walkDirection stays 0 so clearing the
+  // swing cannot immediately start a new one, which would hide the result.
+  rig.walkDirection = 0;
+  const hull = rig.hull.getPosition();
+  rig.hull.setTransform(planck.Vec2(hull.x, hull.y + 3), rig.hull.getAngle());
+  for (const leg of rig.legs) {
+    const foot = leg.foot.getPosition();
+    leg.foot.setTransform(planck.Vec2(foot.x, foot.y + 3), leg.foot.getAngle());
   }
-  // swingDuration is 0.2 s and the timeout is 3x that.
-  assert.ok(longestSwing < 0.65,
-    `a swing ran for ${longestSwing.toFixed(2)} s without terminating`);
+  world.step(1 / 50, 180, 60);
+  rig.swingIndex = 0;
+  rig.swingAirborne = true;
+  rig.swingTime = 0.2 * 3 + 0.05;
+  control();
+  assert.equal(rig.swingIndex, null,
+    `an overrun swing was not cleared (swingTime ${rig.swingTime.toFixed(2)} s)`);
+  assert.equal(rig.swingTime, 0, "clearing an overrun swing did not reset its timer");
+  assert.equal(rig.swingAirborne, false, "clearing an overrun swing left it marked airborne");
 });
 
 test("production jump crouches, extends, leaves the ground, tucks, and lands softly", () => {

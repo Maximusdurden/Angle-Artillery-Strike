@@ -326,6 +326,11 @@
       state.rig.mode = "limp";
       state.rig.falling = true;
       state.rig.stiffness = 0;
+      // A tumbling rig must not keep walking. The stance controller is what
+      // releases the kinematic hull, so leaving a direction set here would keep
+      // the torso pinned upright through the whole explosion.
+      state.rig.walkDirection = 0;
+      CharacterRig.releaseWalking(state.rig);
     }
 
     function update(dt = 1 / 50, direction = null) {
@@ -396,7 +401,10 @@
       }
 
       applyBalance();
-      if (direction) driveStance(direction);
+      // A tumbling rig must not keep walking. The stance controller is what
+      // releases the kinematic hull and the sensor feet, so driving it while
+      // tumbling would keep the torso pinned upright through the explosion.
+      if (direction && state.mode === STANDING) driveStance(direction);
       else rig.walkDirection = 0;
     }
 
@@ -459,10 +467,16 @@
       state.rig.mode = "limp";
       state.rig.falling = true;
       state.rig.stiffness = 0;
+      // A corpse must not keep walking. The stance controller is what releases
+      // the kinematic hull and the sensor feet, and it is never called again
+      // once the rig is down, so a worm killed mid-stride would otherwise
+      // freeze standing at attention with non-colliding feet.
+      state.rig.walkDirection = 0;
       // A corpse must actually go limp. Without this the joint motors stay
       // energised at whatever torque the last stance drive left on them, and the
       // body is held in its standing pose — a killed worm freezes at attention.
       CharacterRig.releaseMotors(state.rig);
+      CharacterRig.releaseWalking(state.rig);
       // A dead body does not bounce. Heavy damping is what lets a corpse settle
       // instead of jittering: a thin limb wedged against the terrain chain
       // oscillates between 0.1 and 0.8 u/s indefinitely, which would keep the

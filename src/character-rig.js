@@ -387,6 +387,20 @@ function lowestGround(walker, heightAt, xs) {
       }
     }
 
+    // Undo the kinematic walking state. Walking pins the hull's rotation and turns
+    // the feet into sensors; both are released by the stance controller, which stops
+    // being called the moment a rig goes limp or dies. Without this a worm killed
+    // mid-stride freezes standing at attention with non-colliding feet, and a blast
+    // cannot tumble it.
+    function releaseWalking(rig) {
+      if (!rig || !rig.hull) return;
+      if (rig.hull.isFixedRotation()) rig.hull.setFixedRotation(false);
+      for (const leg of rig.legs) {
+        const fixture = leg.foot.getFixtureList();
+        if (fixture.isSensor()) fixture.setSensor(false);
+      }
+    }
+
     function isGroundContact(body) {
     for (let edge = body.getContactList(); edge; edge = edge.next) {
     if (edge.contact.isTouching()) {
@@ -706,20 +720,30 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
   }
 
   const walkDirection = Math.sign(walker.walkDirection || 0);
-  // Feet become sensors while walking so they cannot anchor the hull. They
-  // still report contacts, which is all the gait needs to sequence steps.
-  const feetAreSensors = walkDirection !== 0;
-  for (const leg of legs) {
-    const fixture = leg.foot.getFixtureList();
-    if (fixture.isSensor() !== feetAreSensors) fixture.setSensor(feetAreSensors);
-  }
   // Walking is driven kinematically. A force-driven hull cannot walk: the
   // planted foot has friction 0.9 and the leg motors are velocity servos, so
   // the stance leg brakes the hull as hard as the walk force pushes it. The
   // measured ceiling for any force or velocity servo was ~0.2 u/s against a
   // 3.4 u/s target. Instead the hull is translated directly and the legs are
   // posed to follow it, which is also how the original game reads on screen.
-  const walkingNow = walkDirection !== 0 && walker.jumpPhase === "idle";
+  //
+  // This must be false whenever the rig is not actively walking under its own
+  // power. A limp or tumbling rig keeps its last walkDirection, and if the
+  // kinematic state were derived from that alone the corpse would stay pinned
+  // upright and its feet would stay non-colliding — a worm killed mid-stride
+  // would freeze standing at attention, and a blast would not tumble it.
+  const walkingNow = walkDirection !== 0 &&
+    walker.jumpPhase === "idle" &&
+    walker.mode === "active" &&
+    !walker.falling;
+  // Feet become sensors while walking so they cannot anchor the hull. They
+  // still report contacts, which is all the gait needs to sequence steps. This
+  // is tied to walkingNow, not to walkDirection: a jump keeps the feet solid so
+  // the rig can land on them, and a corpse needs them solid to rest on.
+  for (const leg of legs) {
+    const fixture = leg.foot.getFixtureList();
+    if (fixture.isSensor() !== walkingNow) fixture.setSensor(walkingNow);
+  }
   // The hull is held upright while walking. Translating it directly leaves
   // nothing to resist the reaction torque from the swinging legs, so the torso
   // rotated steadily to ~1.1 rad and tripped the torso-tilt fall check. The
@@ -941,6 +965,7 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
       driveJoint,
       isGroundContact,
       releaseMotors,
+      releaseWalking,
       constants: {
         torsoHalfWidth: TORSO_HALF_WIDTH,
         torsoHalfHeight: TORSO_HALF_HEIGHT,

@@ -124,3 +124,95 @@ test("50 seeded explosions all end standing upright", () => {
   }
   assert.deepEqual(failures, []);
 });
+
+// Walking pins the hull's rotation and turns the feet into sensors. Both are
+// released by the stance controller, which stops being called the moment a rig
+// goes limp or dies. A worm killed mid-stride used to freeze standing at
+// attention with non-colliding feet — the exact defect Sprint 3 fixed.
+test("a combatant killed mid-stride goes limp instead of freezing at attention", () => {
+  const upright = [];
+  for (let seed = 1; seed <= 6; seed++) {
+    const { world, actor } = makeActor(seed);
+    for (let i = 0; i < 40; i++) {
+      actor.update(1 / 50, 1);
+      world.step(1 / 50, 180, 60);
+    }
+    actor.kill();
+    for (let i = 0; i < 120; i++) {
+      actor.update(1 / 50, null);
+      world.step(1 / 50, 180, 60);
+    }
+    const rig = actor.rig;
+    if (Math.abs(rig.hull.getAngle()) < 0.5) upright.push(seed);
+    assert.equal(rig.hull.isFixedRotation(), false,
+      `seed ${seed}: a corpse kept its rotation pinned`);
+    assert.deepEqual(rig.legs.map(leg => leg.foot.getFixtureList().isSensor()), [false, false],
+      `seed ${seed}: a corpse kept non-colliding feet`);
+    actor.destroy();
+  }
+  assert.deepEqual(upright, [], "corpses killed mid-stride were still standing");
+});
+
+// A blast must tumble a walking rig. beginTumble sets the rig limp, but the
+// stance controller kept running and re-pinned the hull every tick, so the
+// torso stayed rigidly upright through the whole explosion.
+test("a blast tumbles a walking combatant as hard as a standing one", () => {
+  const spin = (walking) => {
+    const { world, actor } = makeActor(3);
+    for (let i = 0; i < 40; i++) {
+      actor.update(1 / 50, walking ? 1 : 0);
+      world.step(1 / 50, 180, 60);
+    }
+    const position = actor.rig.hull.getPosition();
+    actor.applyBlast(Planck.Vec2(position.x + 0.4, position.y), 4, 2.5);
+    let peak = 0;
+    for (let i = 0; i < 60; i++) {
+      actor.update(1 / 50, walking ? 1 : 0);
+      world.step(1 / 50, 180, 60);
+      peak = Math.max(peak, Math.abs(actor.rig.hull.getAngularVelocity()));
+    }
+    actor.destroy();
+    return peak;
+  };
+  const standing = spin(false);
+  const walking = spin(true);
+  assert.ok(standing > 1, `a standing rig barely spun: ${standing.toFixed(2)} rad/s`);
+  assert.ok(walking > standing * 0.5,
+    `a walking rig was held upright through the blast: ${walking.toFixed(2)} vs ${standing.toFixed(2)} rad/s`);
+});
+
+// Sensor feet cannot be pushed out by the solver, so they must never be active
+// while the rig is airborne or landing. requestJump clears walkDirection, so a
+// jump cannot reach the walking branch by itself; this asserts the invariant
+// directly, because the sensor state is what decides whether the rig can land.
+test("feet are solid whenever the rig is not walking under its own power", () => {
+  const { world, actor } = makeActor(5);
+  const rig = actor.rig;
+  const sensors = () => rig.legs.map(leg => leg.foot.getFixtureList().isSensor());
+  for (let i = 0; i < 60; i++) {
+    actor.update(1 / 50, 0);
+    world.step(1 / 50, 180, 60);
+  }
+  assert.deepEqual(sensors(), [false, false], "an idle rig had sensor feet");
+
+  for (let i = 0; i < 20; i++) {
+    actor.update(1 / 50, 1);
+    world.step(1 / 50, 180, 60);
+  }
+  assert.deepEqual(sensors(), [true, true], "a walking rig did not get sensor feet");
+
+  // Every non-walking state must restore solid feet, or the rig cannot land,
+  // cannot rest as a corpse, and cannot be pushed out of the terrain.
+  for (const phase of ["crouch", "extend", "air", "land"]) {
+    rig.jumpPhase = phase;
+    actor.update(1 / 50, 1);
+    world.step(1 / 50, 180, 60);
+    assert.deepEqual(sensors(), [false, false],
+      `feet stayed sensors during the ${phase} jump phase`);
+  }
+  rig.jumpPhase = "idle";
+  actor.update(1 / 50, 0);
+  world.step(1 / 50, 180, 60);
+  assert.deepEqual(sensors(), [false, false], "feet stayed sensors after walking stopped");
+  actor.destroy();
+});
