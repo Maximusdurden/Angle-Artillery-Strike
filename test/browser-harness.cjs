@@ -156,6 +156,19 @@ function bootGame(options = {}) {
     RenderCharacter: require(path.join(ROOT, "src/render-character.js")),
     GameOptions: require(path.join(ROOT, "src/options.js")),
     Effects: require(path.join(ROOT, "src/effects.js")),
+    SimRng: require(path.join(ROOT, "src/sim/rng.js")),
+    SimMath: require(path.join(ROOT, "src/sim/math.js")),
+    SimTerrain: require(path.join(ROOT, "src/sim/terrain-gen.js")),
+    SimProjectile: require(path.join(ROOT, "src/sim/projectile.js")),
+    GameDamage: require(path.join(ROOT, "src/game/damage.js")),
+    GameMatch: require(path.join(ROOT, "src/game/match.js")),
+    GameRoster: require(path.join(ROOT, "src/game/roster.js")),
+    ViewCamera: require(path.join(ROOT, "src/view/camera.js")),
+    ViewRenderer: require(path.join(ROOT, "src/view/renderer.js")),
+    GameInput: require(path.join(ROOT, "src/input.js")),
+    ViewDom: require(path.join(ROOT, "src/view/dom.js")),
+    ViewTestHook: require(path.join(ROOT, "src/view/test-hook.js")),
+    ViewBindings: require(path.join(ROOT, "src/view/bindings.js")),
     devicePixelRatio: pixelRatio,
     addEventListener(type, handler) {
       (windowListeners[type] = windowListeners[type] || []).push(handler);
@@ -186,6 +199,19 @@ function bootGame(options = {}) {
   vm.runInContext(read("src/palette.js"), context, { filename: "src/palette.js" });
   vm.runInContext(read("src/options.js"), context, { filename: "src/options.js" });
   vm.runInContext(read("src/effects.js"), context, { filename: "src/effects.js" });
+  vm.runInContext(read("src/sim/rng.js"), context, { filename: "src/sim/rng.js" });
+  vm.runInContext(read("src/sim/math.js"), context, { filename: "src/sim/math.js" });
+  vm.runInContext(read("src/sim/terrain-gen.js"), context, { filename: "src/sim/terrain-gen.js" });
+  vm.runInContext(read("src/sim/projectile.js"), context, { filename: "src/sim/projectile.js" });
+  vm.runInContext(read("src/game/damage.js"), context, { filename: "src/game/damage.js" });
+  vm.runInContext(read("src/game/match.js"), context, { filename: "src/game/match.js" });
+  vm.runInContext(read("src/game/roster.js"), context, { filename: "src/game/roster.js" });
+  vm.runInContext(read("src/view/camera.js"), context, { filename: "src/view/camera.js" });
+  vm.runInContext(read("src/view/renderer.js"), context, { filename: "src/view/renderer.js" });
+  vm.runInContext(read("src/input.js"), context, { filename: "src/input.js" });
+  vm.runInContext(read("src/view/dom.js"), context, { filename: "src/view/dom.js" });
+  vm.runInContext(read("src/view/test-hook.js"), context, { filename: "src/view/test-hook.js" });
+  vm.runInContext(read("src/view/bindings.js"), context, { filename: "src/view/bindings.js" });
   vm.runInContext(read("src/terrain.js"), context, { filename: "src/terrain.js" });
   vm.runInContext(read("src/sim/active-character.js"), context, { filename: "src/sim/active-character.js" });
   vm.runInContext(read("src/render-character.js"), context, { filename: "src/render-character.js" });

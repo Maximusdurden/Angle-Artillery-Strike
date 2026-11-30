@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "description": "Physics-first artillery game prototype",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "test:fast": "node --test test/game/architecture.test.cjs test/render.test.cjs test/combatant.test.cjs test/terrain-truth.test.cjs"
   },
   "devDependencies": {
     "planck": "1.5.1"

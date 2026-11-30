@@ -23,6 +23,7 @@ The game is plain static files, so it runs straight from GitHub Pages with no bu
 | Corpses that go limp, settle and freeze | |
 | Pause menu with Easy / Normal / Hard, persisted | |
 | Cartoon damage: dust puff and wobble, never anything upsetting | |
+| Deterministic simulation: a seed fully determines a match | |
 
 Known defects are listed under [Known limitations](#known-limitations) rather than hidden.
 
@@ -166,20 +167,61 @@ src/options.js          difficulty table, localStorage persistence
 src/effects.js          cartoon damage: dust puffs and wobbles
 src/terrain.js          TerrainSystem: occupancy grid, chain fixtures, surfaceAt, terrainAngleAt
 src/character-rig.js    the 12-body / 11-joint rig, stance controller, fall detection
-src/sim/combatant.js    one combatant: state machine, balance, blast, recovery, corpse
 src/render-character.js the stick-figure renderer, including the face
-src/main.js             game loop, pause, ballistics, damage, turn rotation
+src/main.js             wiring: the game loop and the glue between the modules below
+
+src/sim/rng.js          seeded random stream; the only module allowed to be non-deterministic
+src/sim/math.js         angle wrapping, clamp, lerp, falloff
+src/sim/terrain-gen.js  height profile generation and spawn placement
+src/sim/projectile.js   muzzle position, bounds, owner lookup
+src/sim/combatant.js    one combatant: state machine, balance, blast, recovery, corpse
+
+src/game/damage.js      damage, knockback and hit classification
+src/game/match.js       turn order and the turn state machine
+src/game/roster.js      building and maintaining the roster of combatants
+
+src/view/camera.js      world-to-screen projection and camera height
+src/view/renderer.js    sky, aim, projectile, damage popups, fallen banner
+src/view/dom.js         resolves every element the game touches
+src/view/test-hook.js   the window.__game surface the tests drive
+src/view/bindings.js    all DOM event wiring
+src/input.js            held-input state and the tap-vs-hold rule
+
 test/                   node --test suite
 ```
 
+The split is deliberate: `src/sim` and `src/game` are headless and must never
+reach into `src/view`, so the physics can be tested without a canvas and a
+rendering change can never alter the simulation. `src/main.js` is wiring only.
+
 `src/sim/active-character.js` is a legacy single-body character. It is no longer used by the game but is still required by three test files; deciding whether it is a test fixture or should be deleted is an open task.
+
+### Determinism
+
+A match is fully determined by its seed. `src/sim/rng.js` owns the only
+`Math.random()` call in the codebase, and it is used solely to *choose* a seed;
+everything after that draws from the seeded stream. `test/game/architecture.test.cjs`
+enforces this by scanning `src/sim` and `src/game` for clock reads and unseeded
+randomness, and `test/game/determinism.test.cjs` replays the same seed several
+times and requires every run to agree exactly.
+
+This is not theoretical. The module split introduced a real non-determinism bug:
+the roster captured the `characters` array by value, so once `createWorld`
+reassigned it the occupancy check was reading the *previous* world's combatants,
+whose bodies had been destroyed. A rig recovering from a tumble then landed on a
+different x on different runs. The fix is that the roster reads the live list
+through a getter. The determinism test fails without it.
 
 ### Testing
 
-`npm test` runs 107 tests with `node --test`. Two things about the suite are worth knowing:
+`npm test` runs 135 tests with `node --test` in about 70 seconds.
+`npm run test:fast` runs the 24 that need no long physics soak, in about 2.5
+seconds — use it while iterating.
+
+Two things about the suite are worth knowing:
 
 - **`test/browser-harness.cjs`** boots the real `src/main.js` inside a VM against a *recording* 2D canvas context, so rendering can be asserted on without a browser. `bootGame({ seed, storage })` returns `{ game, context2d, storage, difficultyButtons }`; `context2d.strokes` holds the paint state at each stroke. Pass a `storage` from `createStorage()` to test persistence across a reload.
-- **Every assertion is mutation-verified.** Two separate vacuous tests have been caught this way — one reimplemented the formula it was testing, another counted joint dots instead of eyes. If you cannot name the mutation that breaks a test, the test is not finished.
+- **Every assertion is mutation-verified.** Five separate vacuous tests have been caught this way — one reimplemented the formula it was testing, another counted joint dots instead of eyes. If you cannot name the mutation that breaks a test, the test is not finished. The determinism test above was itself mutation-verified by reintroducing the captured-array bug and confirming it fails.
 
 ## Documentation
 
