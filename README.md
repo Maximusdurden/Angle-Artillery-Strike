@@ -83,6 +83,8 @@ This is the part worth reading, because the obvious approach does not work.
 
 **Idle means no joint drive.** This is the single most important finding in the project. The rig is perfectly stable with *no* joint drive at all, and **any** leg drive destabilises it, because the joint driver is a velocity servo that overshoots and injects energy every tick. Driving the legs at idle produced 65 tipovers where 12 occurred with them off. Joints are driven only while the player is deliberately walking.
 
+**Walking is kinematic, not force-driven.** The hull is translated directly and its rotation is pinned; the legs are driven to their IK targets so the pose holds together. A force-driven hull cannot walk at all — see the Walking section above for the measurements.
+
 **The balance target is true vertical, not the terrain normal.** The rig is built upright with each foot placed independently by the terrain height function, so on a hill the stance straddles the slope while the body stays plumb. Pointing the balance torque at the slope angle instead asks the torso to lean while the legs are built straight, and the two fight until the rig topples.
 
 **Recovery is a rebuild, not a motor.** A collapsed rig is physically tangled — the twelve bodies pass through each other — and cannot get up. Righting torque alone failed 0/5. Recovery rebuilds the rig in a clean stance at a standable position, which is also what Worms does when it snaps a worm to its standing pose.
@@ -99,15 +101,29 @@ This is the part worth reading, because the obvious approach does not work.
 | Tipovers across 20 seeds × 60 s idle | 16 (0.8 per seed) |
 | Worst single-tick displacement while idle | < 0.3 units |
 | Blast recovery | 24 / 24 upright, 6 strengths × 4 seeds |
-| Walking | ~0.4 units/s, but the rig goes limp after ~1–2.5 s of continuous walking |
+| Walking, flat ground | 0.32 units/s, 23–24 alternating steps in 6 s, stays upright |
 | Physics per frame, 8 driven rigs | 6.3 ms |
 | Physics per frame, 8 rigs + 4 corpses | 7.6 ms |
 
-### Known limitation: walking is fragile
+### Walking
 
-Continuous walking destabilises the rig. Measured on flat ground, the bare rig covers 1.92 units in 5 s (0.38 units/s, close to Worms' 0.34) but goes limp at tick 127 — about 2.5 s — with `torso-tilt`. The production rig's settings are worse: it goes limp at tick 52, about 1 s, with `no-foot-contact`.
+Walking was not fragile, it was structurally impossible, and it is now fixed on flat ground. Three separate defects were measured:
 
-Short taps work, which is why the game is playable, but holding a direction for more than a second or two will drop the worm. This is a real defect, not cosmetic, and it is the highest-priority item for the next physics sprint. It is documented here rather than quietly omitted because the earlier "0.37 units/s" figure was measured over a window that ended before the fall.
+1. **Stride self-lock.** The stride was scaled by the measured speed, so a stopped rig placed its next foot exactly where it already stood (0.0001 units) and could never restart.
+2. **Swing deadlock.** The swing lift is `sin(progress × π)` with `progress` clamped at 1, so once a swing overran its duration the lift was zero forever. A foot that never registered a contact hung the swing indefinitely.
+3. **The legs braked the hull.** The walk force cap had literally no effect — 0.035 units/s at 0.3×, 1× and 3× gravity, and a hard position teleport only reached 0.221 units/s. The planted foot (friction 0.9) plus the velocity-servo leg motors anchored the hull as hard as the walk force pushed it.
+
+Walking is now kinematic: the hull is translated along the terrain tangent, the feet become sensors so they cannot anchor, and the hull's rotation is pinned. Pinning rotation is what makes it work — without it the reaction torque from the swinging legs rotated the torso to 1.1 rad and tripped the torso-tilt fall check. The leg motors stay driven; they are what holds the pose together.
+
+The commanded speed is capped at `0.6 × stride / swingDuration`. One swing advances the stance by one stride, so the gait cannot sustain more than that; above it the hull slides out from under the feet and the step count collapses from ~24 to 2.
+
+### Known limitation: walking on slopes
+
+The rig cannot walk on a slope. On flat ground it covers 0.32 units/s and stays upright; on an 11° grade it manages 0.06 units/s, and on 24° it goes limp. This is pre-existing — the rig could not stand on a 24° grade before this work either, and went limp at tick 4.
+
+The mechanism is that the hull is driven along a straight tangent while the terrain curves away beneath it, so the feet lose contact and the rig slides. Holding the hull at terrain height, aligning the spawn to the terrain, sensor-ing the lower legs, raising the walking pelvis, and increasing foot friction were all measured and all made it worse or had no effect.
+
+Because the game's terrain is bumpy, this is what a player actually experiences: on a flat spawn the worm walks, and on a slope it stalls. This is the highest-priority physics item.
 
 ### Known limitation: the slump
 
@@ -121,7 +137,7 @@ This is cosmetic. Worms stand, do not fall, and do not teleport. It is logged ra
 
 | Limitation | Severity | Detail |
 |---|---|---|
-| **Walking is fragile** | **Real defect** | Holding a direction destabilises the rig after ~1–2.5 s. Short taps work. Highest-priority physics item. |
+| **Walking on slopes** | **Real defect** | Flat ground walks at 0.32 units/s; an 11° grade drops to 0.06 and 24° goes limp. Highest-priority physics item. |
 | The slump | Cosmetic | Rigs stand but fold over their own legs. Median 6.4° tilt against vertical. |
 | No win condition | Missing feature | Turn rotation exists; the match never ends. |
 
