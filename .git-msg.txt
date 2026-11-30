@@ -1,0 +1,18 @@
+﻿Correct the README walking claims against the audit measurements
+
+The audit measured the real game rather than the isolated rig and found the
+"flat ground works, slopes are the only limitation" framing was wrong:
+
+- In-game the mean is 0.15 units/s over 20 seeds, not 0.32. Only 3 of 20 reach
+  0.25, and 14 of 20 tumble within 6 s. The median spawn slope is 12.7 degrees
+  and only one seed in twenty spawns under 1.5.
+- Flat ground fails too, just later: the flattest spawn in twenty tumbles at
+  tick 148.
+- The slope numbers were direction-dependent and only the uphill side was
+  reported. Downhill at 11 degrees is the fastest walking in the whole sweep.
+  The real uphill threshold is 5 degrees, not 11.
+- The "step count collapses from ~24 to 2" figure is only true above walkSpeed
+  1.0. At the actual ceiling of 0.66 the uncapped gait still yields 24 swings,
+  so the cap never engages in production. Said so plainly.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>

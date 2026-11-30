@@ -102,6 +102,7 @@ This is the part worth reading, because the obvious approach does not work.
 | Worst single-tick displacement while idle | < 0.3 units |
 | Blast recovery | 24 / 24 upright, 6 strengths × 4 seeds |
 | Walking, flat ground | 0.32 units/s, 23–24 alternating steps in 6 s, stays upright |
+| Walking, real terrain | 0.15 units/s mean over 20 seeds; 14 of 20 tumble within 6 s |
 | Physics per frame, 8 driven rigs | 6.3 ms |
 | Physics per frame, 8 rigs + 4 corpses | 7.6 ms |
 
@@ -115,15 +116,17 @@ Walking was not fragile, it was structurally impossible, and it is now fixed on 
 
 Walking is now kinematic: the hull is translated along the terrain tangent, the feet become sensors so they cannot anchor, and the hull's rotation is pinned. Pinning rotation is what makes it work — without it the reaction torque from the swinging legs rotated the torso to 1.1 rad and tripped the torso-tilt fall check. The leg motors stay driven; they are what holds the pose together.
 
-The commanded speed is capped at `0.6 × stride / swingDuration`. One swing advances the stance by one stride, so the gait cannot sustain more than that; above it the hull slides out from under the feet and the step count collapses from ~24 to 2.
+The kinematic state is released the moment the rig stops walking under its own power. It has to be: `walkDirection` survives a kill and a blast, so deriving the pinned hull and the sensor feet from it alone left a worm killed mid-stride frozen at attention and made a walking rig immune to explosions.
 
-### Known limitation: walking on slopes
+The commanded speed is capped at `0.6 × stride / swingDuration`. One swing advances the stance by one unit of stride, so the gait cannot sustain more than that; above it the hull slides out from under the feet and the step count collapses. In production `walkSpeed` is 0.45 against a ceiling of 0.66, so the cap does not engage — it is a guard for anyone who raises the speed.
 
-The rig cannot walk on a slope. On flat ground it covers 0.32 units/s and stays upright; on an 11° grade it manages 0.06 units/s, and on 24° it goes limp. This is pre-existing — the rig could not stand on a 24° grade before this work either, and went limp at tick 4.
+### Known limitation: walking on real terrain
 
-The mechanism is that the hull is driven along a straight tangent while the terrain curves away beneath it, so the feet lose contact and the rig slides. Holding the hull at terrain height, aligning the spawn to the terrain, sensor-ing the lower legs, raising the walking pelvis, and increasing foot friction were all measured and all made it worse or had no effect.
+The 0.32 units/s figure is a flat-ground lab measurement. The game's terrain is bumpy, and a player gets roughly half that and usually a tumble: across 20 seeds the mean is 0.15 units/s, only 3 reach 0.25, and 14 tumble within 6 s. The median spawn slope is 12.7° and only one seed in twenty spawns under 1.5°.
 
-Because the game's terrain is bumpy, this is what a player actually experiences: on a flat spawn the worm walks, and on a slope it stalls. This is the highest-priority physics item.
+The mechanism is that the hull is driven along a straight tangent while the terrain curves away beneath it, so the feet lose contact and the rig slides. The failure threshold is low: 5° uphill goes limp at tick 64, and even the flattest spawn in twenty tumbles at tick 148. Downhill is much better than uphill — at 11° downhill is the fastest walking in the whole sweep.
+
+Holding the hull at terrain height, aligning the spawn to the terrain, sensor-ing the lower legs, raising the walking pelvis, and increasing foot friction were all measured and all made it worse or had no effect. This is the highest-priority physics item.
 
 ### Known limitation: the slump
 
@@ -137,7 +140,7 @@ This is cosmetic. Worms stand, do not fall, and do not teleport. It is logged ra
 
 | Limitation | Severity | Detail |
 |---|---|---|
-| **Walking on slopes** | **Real defect** | Flat ground walks at 0.32 units/s; an 11° grade drops to 0.06 and 24° goes limp. Highest-priority physics item. |
+| **Walking on real terrain** | **Real defect** | Flat ground walks at 0.32 units/s; in-game the mean is 0.15 and 14 of 20 seeds tumble within 6 s. Highest-priority physics item. |
 | The slump | Cosmetic | Rigs stand but fold over their own legs. Median 6.4° tilt against vertical. |
 | No win condition | Missing feature | Turn rotation exists; the match never ends. |
 
