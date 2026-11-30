@@ -1,8 +1,12 @@
 # Angle Artillery Strike
 
+**Play it now: https://maximusdurden.github.io/Angle-Artillery-Strike/**
+
 A browser-based 2D artillery tactics game built around **articulated ragdoll physics** and **stick-figure combatants**, in the spirit of Worms.
 
 The distinguishing feature is the physics: every combatant is a twelve-body articulated ragdoll for its entire life. It is not a capsule that swaps to a ragdoll when hit. It stands, walks, jumps, gets blasted apart limb by limb, tumbles, and gets back up — and it is drawn as a line stick figure.
+
+The game is plain static files, so it runs straight from GitHub Pages with no build step. Every push to `main` republishes it.
 
 ## Project status
 
@@ -24,12 +28,20 @@ Known defects are listed under [Known limitations](#known-limitations) rather th
 
 ## Running it
 
+**Online:** https://maximusdurden.github.io/Angle-Artillery-Strike/ — nothing to install.
+
+**Locally:**
+
 ```sh
 npm install
-npm test          # 107 tests, ~75 s
+npm test          # 126 tests, ~100 s
 ```
 
 Then open `index.html` in a modern browser. An internet connection is required on first load so the pinned Planck.js physics library can come from jsDelivr.
+
+### Publishing
+
+`.github/workflows/pages.yml` publishes `index.html`, `styles.css` and `src/` to GitHub Pages on every push to `main`. There is no build step — the game is plain static files and Planck comes from a CDN — so the workflow only copies those paths into the artifact. Tests, docs and `node_modules` are deliberately left off the public site.
 
 ### Controls
 
