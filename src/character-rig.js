@@ -761,15 +761,11 @@ function driveJoint(joint, target, kp, wMax, tauMax, stiffness) {
       let swingIndex = walker.nextSwingIndex ?? 0;
       if (!contacts[swingIndex]) swingIndex = 1 - swingIndex;
       if (contacts[swingIndex]) {
-        const tangent = terrainAngleAt(hull.getPosition().x);
-        const velocity = hull.getLinearVelocity();
-        const tangentSpeed = Math.abs(velocity.x * Math.cos(tangent) + velocity.y * Math.sin(tangent));
-        const speedRatio = Math.max(0, Math.min(1, tangentSpeed / (walker.walkSpeed || 3.4)));
-        // Stride must not scale to zero with speed. Scaling it by the current
-        // speed made the gait self-locking: a stopped rig placed its next foot
-        // exactly where it already stood, so it could never start moving again.
-        const stride = MINIMUM_WALKING_STRIDE +
-          (Math.max(stepReach, MINIMUM_WALKING_STRIDE) - MINIMUM_WALKING_STRIDE) * speedRatio;
+        // The hull is driven at a fixed speed while walking, so the stride is
+        // simply the step reach. It must never scale with measured speed: that
+        // made the gait self-locking, because a stopped rig placed its next
+        // foot exactly where it already stood and could never start again.
+        const stride = Math.max(stepReach, MINIMUM_WALKING_STRIDE);
         walker.swingIndex = swingIndex;
         walker.swingTime = 0;
         walker.swingAirborne = false;

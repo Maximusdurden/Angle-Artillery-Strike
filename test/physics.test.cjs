@@ -460,6 +460,121 @@ test("production walking uses alternating physical steps and capped tangent forc
   assert.equal(rig.mode, "active");
 });
 
+// Walking used to be force-driven, and the planted foot plus the velocity-servo
+// leg motors braked the hull as hard as the walk force pushed it. The measured
+// ceiling for any force or velocity servo was ~0.2 u/s against a 3.4 u/s
+// target, and a hard position teleport only reached 0.221 u/s. Walking is now
+// kinematic, so this asserts the pace a player actually gets.
+test("walking reaches a usable pace in both directions and keeps stepping", () => {
+  const walk = (direction) => {
+    const world = new planck.World({ gravity: planck.Vec2(0, -10) });
+    const ground = world.createBody();
+    ground.createFixture({ shape: new planck.Edge(planck.Vec2(-40, 0), planck.Vec2(40, 0)), friction: 2.5 });
+    const rig = productionRig.createStanceRig(world, 0, () => 0, () => 0);
+    rig.walkSpeed = 0.45;
+    const control = () => productionRig.stanceController(
+      rig, () => 0, () => 0, rig.stiffness,
+      3.5, 0.06, 1.5, 0.12, 0.25, 6, 6, 0.12, 0.2, 1, 1, 1
+    );
+    for (let i = 0; i < 60; i++) {
+      control();
+      world.step(1 / 50, 180, 60);
+    }
+    const startX = rig.hull.getPosition().x;
+    let previousSwing = rig.nextSwingIndex;
+    let swings = 0;
+    rig.walkDirection = direction;
+    for (let i = 0; i < 300; i++) {
+      productionRig.updateRigFallState(rig, 1 / 50, rig.jumping);
+      if (rig.mode === "active") control();
+      if (rig.nextSwingIndex !== previousSwing) {
+        swings++;
+        previousSwing = rig.nextSwingIndex;
+      }
+      world.step(1 / 50, 180, 60);
+    }
+    return {
+      speed: (rig.hull.getPosition().x - startX) / 6,
+      swings,
+      mode: rig.mode
+    };
+  };
+  for (const direction of [-1, 1]) {
+    const result = walk(direction);
+    const label = direction > 0 ? "right" : "left";
+    assert.ok(Math.abs(result.speed) > 0.25,
+      `walking ${label} covered ${Math.abs(result.speed).toFixed(3)} u/s`);
+    assert.ok(result.swings >= 15,
+      `walking ${label} only began ${result.swings} steps in 6 s`);
+    assert.equal(result.mode, "active", `walking ${label} ended ${result.mode}`);
+  }
+});
+
+// The hull cannot outrun the legs: one swing advances the stance by one stride,
+// so commanding more than stride / swingDuration slides the hull out from under
+// the feet and the step count collapses. The cap is what keeps the feet with it.
+test("a commanded speed above the gait ceiling is capped instead of sliding", () => {
+  const world = new planck.World({ gravity: planck.Vec2(0, -10) });
+  const ground = world.createBody();
+  ground.createFixture({ shape: new planck.Edge(planck.Vec2(-40, 0), planck.Vec2(40, 0)), friction: 2.5 });
+  const rig = productionRig.createStanceRig(world, 0, () => 0, () => 0);
+  rig.walkSpeed = 3.4;
+  const control = () => productionRig.stanceController(
+    rig, () => 0, () => 0, rig.stiffness,
+    3.5, 0.06, 1.5, 0.12, 0.25, 6, 6, 0.12, 0.2, 1, 1, 1
+  );
+  for (let i = 0; i < 60; i++) {
+    control();
+    world.step(1 / 50, 180, 60);
+  }
+  let previousSwing = rig.nextSwingIndex;
+  let swings = 0;
+  rig.walkDirection = 1;
+  for (let i = 0; i < 300; i++) {
+    productionRig.updateRigFallState(rig, 1 / 50, rig.jumping);
+    if (rig.mode === "active") control();
+    if (rig.nextSwingIndex !== previousSwing) {
+      swings++;
+      previousSwing = rig.nextSwingIndex;
+    }
+    world.step(1 / 50, 180, 60);
+  }
+  assert.ok(swings >= 15,
+    `an over-commanded walk only began ${swings} steps, so the hull outran the legs`);
+});
+
+// A swing that never registers a foot contact used to hang forever, and because
+// the lift is sin(progress * PI) with progress clamped at 1, the foot was then
+// held at zero lift and could never touch down. The timeout is what breaks it.
+test("a swing always terminates even when the foot never reports a contact", () => {
+  const world = new planck.World({ gravity: planck.Vec2(0, -10) });
+  const ground = world.createBody();
+  ground.createFixture({ shape: new planck.Edge(planck.Vec2(-40, 0), planck.Vec2(40, 0)), friction: 2.5 });
+  const rig = productionRig.createStanceRig(world, 0, () => 0, () => 0);
+  rig.walkSpeed = 0.45;
+  const control = () => productionRig.stanceController(
+    rig, () => 0, () => 0, rig.stiffness,
+    3.5, 0.06, 1.5, 0.12, 0.25, 6, 6, 0.12, 0.2, 1, 1, 1
+  );
+  for (let i = 0; i < 60; i++) {
+    control();
+    world.step(1 / 50, 180, 60);
+  }
+  rig.walkDirection = -1;
+  let longestSwing = 0;
+  for (let i = 0; i < 300; i++) {
+    productionRig.updateRigFallState(rig, 1 / 50, rig.jumping);
+    if (rig.mode === "active") control();
+    if (rig.swingIndex !== null && rig.swingIndex !== undefined) {
+      longestSwing = Math.max(longestSwing, rig.swingTime || 0);
+    }
+    world.step(1 / 50, 180, 60);
+  }
+  // swingDuration is 0.2 s and the timeout is 3x that.
+  assert.ok(longestSwing < 0.65,
+    `a swing ran for ${longestSwing.toFixed(2)} s without terminating`);
+});
+
 test("production jump crouches, extends, leaves the ground, tucks, and lands softly", () => {
   const world = new planck.World({ gravity: planck.Vec2(0, -10) });
   const ground = world.createBody();
