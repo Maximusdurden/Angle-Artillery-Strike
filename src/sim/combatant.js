@@ -404,8 +404,16 @@
       // A tumbling rig must not keep walking. The stance controller is what
       // releases the kinematic hull and the sensor feet, so driving it while
       // tumbling would keep the torso pinned upright through the explosion.
-      if (direction && state.mode === STANDING) driveStance(direction);
-      else rig.walkDirection = 0;
+      if (direction && state.mode === STANDING) {
+        driveStance(direction);
+      } else {
+        // Releasing the movement key is the most common exit from walking, and
+        // it must release the kinematic state too. Clearing walkDirection alone
+        // left the hull pinned and the feet non-colliding, so the rig sank into
+        // a permanent crouch with no tumble and no recovery.
+        rig.walkDirection = 0;
+        CharacterRig.releaseWalking(rig);
+      }
     }
 
     // An explosion. Impulse every piece so the rig tumbles limb-by-limb, then

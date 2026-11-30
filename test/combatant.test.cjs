@@ -210,9 +210,68 @@ test("feet are solid whenever the rig is not walking under its own power", () =>
     assert.deepEqual(sensors(), [false, false],
       `feet stayed sensors during the ${phase} jump phase`);
   }
+  // Walk again, then stop. This is the walk -> stop transition, which is the
+  // path that used to leave the feet non-colliding forever.
   rig.jumpPhase = "idle";
-  actor.update(1 / 50, 0);
+  for (let i = 0; i < 20; i++) {
+    actor.update(1 / 50, 1);
+    world.step(1 / 50, 180, 60);
+  }
+  assert.deepEqual(sensors(), [true, true], "a walking rig did not get sensor feet");
+  actor.update(1 / 50, null);
   world.step(1 / 50, 180, 60);
   assert.deepEqual(sensors(), [false, false], "feet stayed sensors after walking stopped");
+  actor.destroy();
+});
+
+// Releasing the movement key is the most common exit from walking. Clearing
+// walkDirection alone left the hull pinned and the feet non-colliding, so the
+// rig sank into a permanent crouch with no tumble and no recovery.
+test("releasing the movement key releases the walking state", () => {
+  const pinned = [];
+  const sensor = [];
+  const collapsed = [];
+  for (let seed = 1; seed <= 6; seed++) {
+    const { world, actor } = makeActor(seed);
+    for (let i = 0; i < 40; i++) {
+      actor.update(1 / 50, 1);
+      world.step(1 / 50, 180, 60);
+    }
+    const headBefore = actor.rig.head.getPosition().y;
+    for (let i = 0; i < 400; i++) {
+      actor.update(1 / 50, null);
+      world.step(1 / 50, 180, 60);
+    }
+    const rig = actor.rig;
+    if (rig.hull.isFixedRotation()) pinned.push(seed);
+    if (rig.legs.some(leg => leg.foot.getFixtureList().isSensor())) sensor.push(seed);
+    if (headBefore - rig.head.getPosition().y > 0.15) collapsed.push(seed);
+    actor.destroy();
+  }
+  assert.deepEqual(pinned, [], "the hull stayed pinned after the key was released");
+  assert.deepEqual(sensor, [], "the feet stayed sensors after the key was released");
+  assert.deepEqual(collapsed, [], "the rig sank into a crouch after the key was released");
+});
+
+// walkingNow requires mode "active" and not falling. A rig that has stumbled is
+// still holding a direction, and without that gate it would keep its hull pinned
+// and its feet non-colliding while it is supposed to be going limp.
+test("a stumbling rig releases the walking state instead of staying pinned", () => {
+  const { world, actor } = makeActor(2);
+  const rig = actor.rig;
+  for (let i = 0; i < 40; i++) {
+    actor.update(1 / 50, 1);
+    world.step(1 / 50, 180, 60);
+  }
+  assert.equal(rig.hull.isFixedRotation(), true, "a walking rig was not pinned");
+  // Force the stumble the fall detector would report, without going through
+  // beginTumble, so the stance controller is the only thing that can release it.
+  rig.falling = true;
+  actor.update(1 / 50, 1);
+  world.step(1 / 50, 180, 60);
+  assert.equal(rig.hull.isFixedRotation(), false,
+    "a falling rig kept its hull pinned");
+  assert.deepEqual(rig.legs.map(leg => leg.foot.getFixtureList().isSensor()), [false, false],
+    "a falling rig kept non-colliding feet");
   actor.destroy();
 });
